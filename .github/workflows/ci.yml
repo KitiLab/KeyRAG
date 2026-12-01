@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  info:
+    name: info
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Print runner CPU and toolchain info
+        run: |
+          lscpu | grep -E "Model name|Flags" || true
+          lscpu | grep -E -o "\b(avx2|avx512f)\b" | sort -u || true
+          rustc --version || true
+          cargo --version || true
+          gcc --version | head -n 1 || true
+          clang --version | head -n 1 || true
+
+  rust:
+    name: rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ensure stable toolchain with rustfmt and clippy
+        run: |
+          rustup update stable
+          rustup component add rustfmt clippy
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --locked
+      - name: Build release
+        run: cargo build --workspace --release --locked
+
+  c:
+    name: c
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build membw with gcc and clang
+        run: make -C kernels/bench both
+      - name: Run membw selftests
+        run: |
+          ./target/kr-bench/membw-gcc --selftest
+          ./target/kr-bench/membw-clang --selftest
+      - name: Build and run sanitizers
+        run: make -C kernels/bench sanitize
+
+  miri:
+    name: miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with miri
+        run: rustup toolchain install nightly --profile minimal --component miri
+      - name: Run Miri tests
+        run: cargo +nightly miri test --workspace
+
+  policy:
+    name: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check repo policy (R1-R7)
+        run: bash scripts/ci/check-policy.sh
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s scripts/tests
+      - name: Lint shell scripts
+        run: find scripts -name '*.sh' -exec shellcheck -S warning {} +
+
+  ci-ok:
+    name: ci-ok
+    needs: [info, rust, c, miri, policy]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify required jobs succeeded
+        run: |
+          echo "rust=${{ needs.rust.result }}"
+          echo "c=${{ needs.c.result }}"
+          echo "miri=${{ needs.miri.result }}"
+          echo "policy=${{ needs.policy.result }}"
+          if [[ "${{ needs.rust.result }}" != "success" ]] || \
+             [[ "${{ needs.c.result }}" != "success" ]] || \
+             [[ "${{ needs.miri.result }}" != "success" ]] || \
+             [[ "${{ needs.policy.result }}" != "success" ]]; then
+            exit 1
+          fi
