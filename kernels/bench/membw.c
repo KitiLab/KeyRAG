@@ -33,6 +33,11 @@ typedef struct {
     int hugepages_madvise;
     int quick;
     int selftest;
+    int list_points;
+    int has_only;
+    bench_kind_t only_kind;
+    size_t only_size;
+    int only_threads;
     int reps;
     double min_rep_ms;
     const char *out_path;
@@ -559,11 +564,52 @@ static void print_compiler_str(FILE *out) {
 #endif
 }
 
+static const char *kind_to_str(bench_kind_t k) {
+    switch (k) {
+        case KIND_READ_BW: return "read_bw";
+        case KIND_COPY_BW: return "copy_bw";
+        case KIND_LATENCY: return "latency";
+    }
+    return "unknown";
+}
+
+static int parse_only_spec(const char *s, bench_kind_t *k, size_t *sz, int *th) {
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s", s);
+    char *c1 = strchr(buf, ':');
+    if (!c1) return -1;
+    *c1 = '\0';
+    char *c2 = strchr(c1 + 1, ':');
+    if (!c2) return -1;
+    *c2 = '\0';
+
+    if (strcmp(buf, "read_bw") == 0) *k = KIND_READ_BW;
+    else if (strcmp(buf, "copy_bw") == 0) *k = KIND_COPY_BW;
+    else if (strcmp(buf, "latency") == 0) *k = KIND_LATENCY;
+    else return -1;
+
+    char *end1 = NULL, *end2 = NULL;
+    unsigned long long parsed_sz = strtoull(c1 + 1, &end1, 10);
+    long parsed_th = strtol(c2 + 1, &end2, 10);
+    if (!c1[1] || *end1 != '\0' || !c2[1] || *end2 != '\0' || parsed_sz == 0 || parsed_th <= 0) {
+        return -1;
+    }
+    *sz = (size_t)parsed_sz;
+    *th = (int)parsed_th;
+    return 0;
+}
+
+typedef struct {
+    bench_kind_t kind;
+    size_t size_bytes;
+    int threads;
+} bench_point_t;
+
 int main(int argc, char **argv) {
     config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.use_avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
-    cfg.reps = 15;
+    cfg.reps = 9;
     cfg.min_rep_ms = 50.0;
     cfg.thread_counts[0] = 1;
     cfg.thread_counts[1] = 4;
@@ -574,10 +620,18 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--quick") == 0) {
             cfg.quick = 1;
-            cfg.reps = 5;
-            cfg.min_rep_ms = 12.0;
+            cfg.reps = 3;
+            cfg.min_rep_ms = 10.0;
         } else if (strcmp(argv[i], "--selftest") == 0) {
             cfg.selftest = 1;
+        } else if (strcmp(argv[i], "--list-points") == 0) {
+            cfg.list_points = 1;
+        } else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
+            if (parse_only_spec(argv[++i], &cfg.only_kind, &cfg.only_size, &cfg.only_threads) != 0) {
+                fprintf(stderr, "Invalid --only spec (expected KIND:SIZE:THREADS)\n");
+                return 2;
+            }
+            cfg.has_only = 1;
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             cfg.out_path = argv[++i];
         } else if (strcmp(argv[i], "--reps") == 0 && i + 1 < argc) {
@@ -611,10 +665,41 @@ int main(int argc, char **argv) {
         8ULL * 1024 * 1024,
         32ULL * 1024 * 1024,
         128ULL * 1024 * 1024,
-        512ULL * 1024 * 1024,
-        1024ULL * 1024 * 1024
+        512ULL * 1024 * 1024
     };
-    int n_sizes = cfg.quick ? 9 : (int)(sizeof(all_sizes) / sizeof(all_sizes[0]));
+    int n_sizes = (int)(sizeof(all_sizes) / sizeof(all_sizes[0]));
+    const size_t mt_max_size = 128ULL * 1024 * 1024;
+
+    bench_point_t points[256];
+    int n_points = 0;
+    if (cfg.has_only) {
+        points[n_points++] = (bench_point_t){cfg.only_kind, cfg.only_size, cfg.only_threads};
+    } else {
+        for (int ti = 0; ti < cfg.n_thread_counts; ti++) {
+            int th = cfg.thread_counts[ti];
+            for (int si = 0; si < n_sizes; si++) {
+                if (th > 1 && all_sizes[si] > mt_max_size) continue;
+                points[n_points++] = (bench_point_t){KIND_READ_BW, all_sizes[si], th};
+            }
+        }
+        for (int ti = 0; ti < cfg.n_thread_counts; ti++) {
+            int th = cfg.thread_counts[ti];
+            for (int si = 0; si < n_sizes; si++) {
+                if (th > 1 && all_sizes[si] > mt_max_size) continue;
+                points[n_points++] = (bench_point_t){KIND_COPY_BW, all_sizes[si], th};
+            }
+        }
+        for (int si = 0; si < n_sizes; si++) {
+            points[n_points++] = (bench_point_t){KIND_LATENCY, all_sizes[si], 1};
+        }
+    }
+
+    if (cfg.list_points) {
+        for (int i = 0; i < n_points; i++) {
+            printf("%s:%zu:%d\n", kind_to_str(points[i].kind), points[i].size_bytes, points[i].threads);
+        }
+        return 0;
+    }
 
     FILE *out = stdout;
     if (cfg.out_path) {
@@ -639,48 +724,21 @@ int main(int argc, char **argv) {
     fprintf(out, "],\n");
     fprintf(out, "  \"tests\": [\n");
 
-    int first = 1;
-    /* 1. read_bw */
-    for (int ti = 0; ti < cfg.n_thread_counts; ti++) {
-        int th = cfg.thread_counts[ti];
-        for (int si = 0; si < n_sizes; si++) {
-            double med = 0, minv = 0, maxv = 0;
-            int skipped = 0;
-            run_bw_point(&cfg, KIND_READ_BW, th, all_sizes[si], &med, &minv, &maxv, &skipped);
-            fprintf(out, "%s    {\"kind\": \"read_bw\", \"threads\": %d, \"size_bytes\": %zu, "
-                         "\"median\": %.4f, \"min\": %.4f, \"max\": %.4f, "
-                         "\"unit\": \"GB/s\", \"reps\": %d, \"skipped\": %s}",
-                    first ? "" : ",\n", th, all_sizes[si], med, minv, maxv,
-                    cfg.reps, skipped ? "true" : "false");
-            first = 0;
-        }
-    }
-    /* 2. copy_bw */
-    for (int ti = 0; ti < cfg.n_thread_counts; ti++) {
-        int th = cfg.thread_counts[ti];
-        for (int si = 0; si < n_sizes; si++) {
-            double med = 0, minv = 0, maxv = 0;
-            int skipped = 0;
-            run_bw_point(&cfg, KIND_COPY_BW, th, all_sizes[si], &med, &minv, &maxv, &skipped);
-            fprintf(out, "%s    {\"kind\": \"copy_bw\", \"threads\": %d, \"size_bytes\": %zu, "
-                         "\"median\": %.4f, \"min\": %.4f, \"max\": %.4f, "
-                         "\"unit\": \"GB/s\", \"reps\": %d, \"skipped\": %s}",
-                    first ? "" : ",\n", th, all_sizes[si], med, minv, maxv,
-                    cfg.reps, skipped ? "true" : "false");
-            first = 0;
-        }
-    }
-    /* 3. latency (仅单线程) */
-    for (int si = 0; si < n_sizes; si++) {
+    for (int i = 0; i < n_points; i++) {
+        bench_point_t pt = points[i];
         double med = 0, minv = 0, maxv = 0;
         int skipped = 0;
-        run_latency_point(&cfg, all_sizes[si], &med, &minv, &maxv, &skipped);
-        fprintf(out, "%s    {\"kind\": \"latency\", \"threads\": 1, \"size_bytes\": %zu, "
+        if (pt.kind == KIND_LATENCY) {
+            run_latency_point(&cfg, pt.size_bytes, &med, &minv, &maxv, &skipped);
+        } else {
+            run_bw_point(&cfg, pt.kind, pt.threads, pt.size_bytes, &med, &minv, &maxv, &skipped);
+        }
+        const char *unit = (pt.kind == KIND_LATENCY) ? "ns" : "GB/s";
+        fprintf(out, "%s    {\"kind\": \"%s\", \"threads\": %d, \"size_bytes\": %zu, "
                      "\"median\": %.4f, \"min\": %.4f, \"max\": %.4f, "
-                     "\"unit\": \"ns\", \"reps\": %d, \"skipped\": %s}",
-                first ? "" : ",\n", all_sizes[si], med, minv, maxv,
-                cfg.reps, skipped ? "true" : "false");
-        first = 0;
+                     "\"unit\": \"%s\", \"reps\": %d, \"skipped\": %s}",
+                i == 0 ? "" : ",\n", kind_to_str(pt.kind), pt.threads, pt.size_bytes,
+                med, minv, maxv, unit, cfg.reps, skipped ? "true" : "false");
     }
 
     fprintf(out, "\n  ]\n}\n");
