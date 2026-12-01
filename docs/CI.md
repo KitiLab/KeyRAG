@@ -19,6 +19,6 @@ All pull requests into `main` must pass the `ci-ok` gate in [.github/workflows/c
 - **R2 (Clean lockfile):** `Cargo.lock` must contain no `source =` lines.
 - **R3 (`unsafe` quarantine):** The `unsafe` keyword in `crates/**/*.rs` is permitted only inside `crates/kr-kernels`, `crates/kr-capi`, and `crates/kr-format/src/mmap*.rs` (lines containing `unsafe_code` are exempt).
 - **R4 (No binaries or large files):** No tracked file may have extension `.o`, `.so`, `.a`, `.krseg`, `.krm`, `.bin`, `.db`, or `.sqlite`, or exceed `1 MiB`.
-- **R5 (Secret scan):** No tracked file may match GitHub token (`gho_`, `ghp_`, `github_pat_`), AWS access key (`AKIA...`), or PEM private key patterns.
+- **R5 (Secret scan):** No tracked file may match GitHub token prefixes, AWS access key prefixes, or PEM private key headers.
 - **R6 (Governance files):** `LICENSE`, `NOTICE`, `README.md`, `AGENTS.md`, `PLAN.md`, `SPEC.md`, and `docs/decisions/0001-dependency-policy.md` must exist.
 - **R7 (Workflow hygiene):** Every `uses:` in `.github/workflows/*.yml` must pin a 40-hex commit SHA with a trailing version comment, and every workflow must declare top-level `permissions: contents: read`.
