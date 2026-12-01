@@ -7,7 +7,7 @@ LDFLAGS = -pthread
 OUT_DIR = ../../target/kr-bench
 SRC = membw.c
 
-.PHONY: both gcc clang sanitize clean
+.PHONY: both gcc clang sanitize sanitize-gcc sanitize-clang clean
 
 both: gcc clang
 
@@ -31,9 +31,37 @@ $(OUT_DIR)/membw-clang-san: $(SRC)
 	@mkdir -p $(OUT_DIR)
 	$(CC_CLANG) $(SAN_CFLAGS) -o $@ $< $(LDFLAGS)
 
-sanitize: $(OUT_DIR)/membw-gcc-san $(OUT_DIR)/membw-clang-san
-	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/membw-gcc-san --selftest
-	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/membw-clang-san --selftest
+sanitize-gcc:
+	@if printf 'int main(void){return 0;}\n' | $(CC_GCC) -x c - -fsanitize=address,undefined -o /tmp/kr-san-probe-gcc >/dev/null 2>&1; then \
+		rm -f /tmp/kr-san-probe-gcc; \
+		$(MAKE) $(OUT_DIR)/membw-gcc-san; \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/membw-gcc-san --selftest; \
+	else \
+		rm -f /tmp/kr-san-probe-gcc; \
+		if [ "$${KR_REQUIRE_SANITIZERS:-0}" = "1" ]; then \
+			echo "FAIL gcc: sanitizer runtime not installed"; exit 1; \
+		else \
+			echo "SKIP gcc: sanitizer runtime not installed"; \
+		fi; \
+	fi
+
+sanitize-clang:
+	@if printf 'int main(void){return 0;}\n' | $(CC_CLANG) -x c - -fsanitize=address,undefined -o /tmp/kr-san-probe-clang >/dev/null 2>&1; then \
+		rm -f /tmp/kr-san-probe-clang; \
+		$(MAKE) $(OUT_DIR)/membw-clang-san; \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/membw-clang-san --selftest; \
+	else \
+		rm -f /tmp/kr-san-probe-clang; \
+		if [ "$${KR_REQUIRE_SANITIZERS:-0}" = "1" ]; then \
+			echo "FAIL clang: sanitizer runtime not installed"; exit 1; \
+		else \
+			echo "SKIP clang: sanitizer runtime not installed"; \
+		fi; \
+	fi
+
+sanitize:
+	@$(MAKE) sanitize-gcc
+	@$(MAKE) sanitize-clang
 
 clean:
 	rm -rf $(OUT_DIR)

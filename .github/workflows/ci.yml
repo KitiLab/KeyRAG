@@ -36,10 +36,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure stable toolchain with rustfmt and clippy
-        run: |
-          rustup update stable
-          rustup component add rustfmt clippy
+      - name: Install pinned toolchain from rust-toolchain.toml
+        run: rustup show
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Run clippy
@@ -64,6 +62,8 @@ jobs:
           ./target/kr-bench/membw-gcc --selftest
           ./target/kr-bench/membw-clang --selftest
       - name: Build and run sanitizers
+        env:
+          KR_REQUIRE_SANITIZERS: "1"
         run: make -C kernels/bench sanitize
 
   miri:
@@ -74,10 +74,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install nightly with miri
-        run: rustup toolchain install nightly --profile minimal --component miri
+      - name: Install pinned nightly with miri
+        run: |
+          NIGHTLY_DATE="$(tr -d '[:space:]' < .github/nightly-version)"
+          rustup toolchain install "nightly-${NIGHTLY_DATE}" --profile minimal --component miri
       - name: Run Miri tests
-        run: cargo +nightly miri test --workspace
+        run: |
+          NIGHTLY_DATE="$(tr -d '[:space:]' < .github/nightly-version)"
+          cargo "+nightly-${NIGHTLY_DATE}" miri test --workspace
 
   policy:
     name: policy
@@ -89,6 +93,12 @@ jobs:
           persist-credentials: false
       - name: Check repo policy (R1-R7)
         run: bash scripts/ci/check-policy.sh
+      - name: Check C ABI header
+        run: bash scripts/ci/check-abi.sh
+      - name: Verify action SHA pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/verify-action-pins.sh
       - name: Run Python unit tests
         run: python3 -m unittest discover -s scripts/tests
       - name: Lint shell scripts

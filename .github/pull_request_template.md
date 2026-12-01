@@ -8,4 +8,6 @@
 
 ## Non-goals respected
 
+- [ ] Reviewer verdict comment posted (APPROVE)
+
 ## Open questions
