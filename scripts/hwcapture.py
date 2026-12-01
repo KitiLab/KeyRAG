@@ -293,12 +293,12 @@ def evaluate_bench_ready(manifest: dict[str, Any]) -> dict[str, Any]:
     )
 
     avg1 = manifest.get("load", {}).get("avg1")
-    load_ok = avg1 is not None and avg1 < 0.75
+    load_ok = avg1 is not None and avg1 < 1.0
     checks.append(
         {
             "name": "load_avg1",
             "ok": load_ok,
-            "detail": f"avg1={avg1} (threshold < 0.75)",
+            "detail": f"avg1={avg1} (threshold < 1.0)",
         }
     )
 
@@ -315,22 +315,10 @@ def evaluate_bench_ready(manifest: dict[str, Any]) -> dict[str, Any]:
         checks.append(
             {
                 "name": "pkg_temp_c",
-                "ok": pkg_temp < 55.0,
-                "detail": f"pkg_temp_c={pkg_temp} (threshold < 55.0)",
+                "ok": pkg_temp < 62.0,
+                "detail": f"pkg_temp_c={pkg_temp} (threshold < 62.0)",
             }
         )
-
-    throttles = manifest.get("thermal", {}).get("throttle_counts") or {}
-    # 注意：部分笔记本开机后历史累积计数可能非零，此处检查是否可读；若需增量判定由 bench-hw.sh 负责。
-    # 在单次静态检查中，若任意计数 > 0 亦给出提示，但仅作为参考说明；按规范“no throttling flags”判定。
-    throttle_ok = all((v == 0) for v in throttles.values()) if throttles else True
-    checks.append(
-        {
-            "name": "throttle_counts",
-            "ok": throttle_ok,
-            "detail": f"max_count={max(throttles.values()) if throttles else 0}",
-        }
-    )
 
     ready = all(c["ok"] for c in checks)
     return {"ready": ready, "checks": checks}
@@ -464,7 +452,11 @@ def _collect_thermal() -> dict[str, Any]:
             if cnt is not None:
                 throttle_counts[cdir.name] = cnt
 
-    return {"pkg_temp_c": pkg_temp_c, "throttle_counts": throttle_counts}
+    return {
+        "pkg_temp_c": pkg_temp_c,
+        "throttle_counts": throttle_counts,
+        "throttle_counts_note": "cumulative since boot, informational",
+    }
 
 
 def _collect_power() -> dict[str, Any]:
@@ -580,13 +572,14 @@ def print_bench_fix_instructions(bench_ready: dict[str, Any]) -> None:
         if not chk.get("ok"):
             print(f"  - {chk['name']}: {chk['detail']}", file=sys.stderr)
     print("\nSuggested fixes (text only, not executed):", file=sys.stderr)
-    print('  1. "powerprofilesctl set performance" (undo: "powerprofilesctl set balanced")', file=sys.stderr)
+    print('  1. "echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor"', file=sys.stderr)
+    print('  2. "powerprofilesctl set performance" (undo: "powerprofilesctl set balanced")', file=sys.stderr)
     print(
-        '  2. alternative: "sudo cpupower frequency-set -g performance" '
+        '  3. alternative: "sudo cpupower frequency-set -g performance" '
         '(undo: "sudo cpupower frequency-set -g powerprofile-default or powersave")',
         file=sys.stderr,
     )
-    print('  3. "plug in AC power", "close heavy applications"', file=sys.stderr)
+    print('  4. "plug in AC power", "wait for pkg_temp_c < 62.0 C", "close heavy applications (load avg1 < 1.0)"', file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:

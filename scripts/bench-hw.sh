@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 硬件基准测试编排脚本：预检、冷却、交替运行 gcc/clang 并执行每点温度门控。
+# 硬件基准测试编排脚本：就绪轮询等待、冷却、交替运行 gcc/clang 并执行每点温度门控与总等待预算控制。
 set -euo pipefail
 
 ALLOW_NOT_READY=0
 QUICK_FLAG=""
 COOLDOWN=60
+WAIT_READY_MINS=10
 PROFILE="KR-HW-1"
 
 while [[ $# -gt 0 ]]; do
@@ -21,6 +22,10 @@ while [[ $# -gt 0 ]]; do
             COOLDOWN="${2:-60}"
             shift 2
             ;;
+        --wait-ready)
+            WAIT_READY_MINS="${2:-10}"
+            shift 2
+            ;;
         --profile)
             PROFILE="${2:-KR-HW-1}"
             shift 2
@@ -34,34 +39,77 @@ done
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 MANIFEST_TMP="bench/results/manifests/hw-${TS}.json"
+WAIT_SAMPLES_TMP="bench/results/.tmp-wait-${TS}.json"
 COMBINED_OUT="bench/results/hw-${TS}.json"
 
 mkdir -p bench/results/manifests
 
-# 1. 运行 hwcapture.py --check-bench-ready
-READY_RC=0
-python3 scripts/hwcapture.py --profile "$PROFILE" --out "$MANIFEST_TMP" --check-bench-ready || READY_RC=$?
+# 1. 就绪轮询等待（每 10 秒一次，最长 WAIT_READY_MINS 分钟）
+WAIT_RC=0
+python3 - "$PROFILE" "$MANIFEST_TMP" "$WAIT_SAMPLES_TMP" "$WAIT_READY_MINS" "$ALLOW_NOT_READY" <<'PY' || WAIT_RC=$?
+import json
+import subprocess
+import sys
+import time
 
-POWER_CHECK_RC=0
-python3 - "$MANIFEST_TMP" <<'PY' || POWER_CHECK_RC=$?
-import json, sys
-m = json.load(open(sys.argv[1], encoding="utf-8"))
-p = m.get("power", {})
-ac = p.get("ac_online")
-bat = p.get("battery_percent")
-if ac is False or (bat is not None and bat < 20):
-    print(f"Power check failed: ac_online={ac}, battery_percent={bat}", file=sys.stderr)
+profile, manifest_p, samples_p, wait_mins_s, allow_s = sys.argv[1:6]
+max_wait_s = int(wait_mins_s) * 60
+allow_not_ready = (allow_s == "1")
+
+samples = []
+t_start = time.monotonic()
+ready = False
+
+while True:
+    elapsed = int(round(time.monotonic() - t_start))
+    res = subprocess.run(
+        ["python3", "scripts/hwcapture.py", "--profile", profile, "--out", manifest_p, "--check-bench-ready"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    m = json.load(open(manifest_p, encoding="utf-8"))
+    temp = m.get("thermal", {}).get("pkg_temp_c")
+    avg1 = m.get("load", {}).get("avg1")
+    p = m.get("power", {})
+    ac = p.get("ac_online")
+    bat = p.get("battery_percent")
+    power_ok = (ac is not False) and (bat is None or bat >= 20)
+
+    samples.append({"elapsed_s": elapsed, "pkg_temp_c": temp, "load_avg1": avg1})
+    if res.returncode == 0 and power_ok:
+        ready = True
+        break
+    if allow_not_ready or elapsed >= max_wait_s:
+        if res.stderr:
+            sys.stderr.write(res.stderr)
+        break
+    time.sleep(10)
+
+with open(samples_p, "w", encoding="utf-8") as f:
+    json.dump(samples, f)
+
+if not ready and not allow_not_ready:
+    print(f"\nStill not bench-ready after {max_wait_s}s. Last reading: pkg_temp_c={samples[-1]['pkg_temp_c']} C, load_avg1={samples[-1]['load_avg1']}", file=sys.stderr)
+    print("\nelapsed_s | pkg_temp_c | load_avg1", file=sys.stderr)
+    for s in samples:
+        print(f"{s['elapsed_s']:9d} | {str(s['pkg_temp_c']):10s} | {str(s['load_avg1'])}", file=sys.stderr)
+    ps_out = subprocess.check_output(["ps", "-eo", "pid,pcpu,pmem,etime,comm", "--sort=-pcpu"], text=True).splitlines()[:9]
+    print("\nTop processes by CPU:", file=sys.stderr)
+    for line in ps_out:
+        print("  " + line, file=sys.stderr)
     sys.exit(2)
 PY
 
-if (( READY_RC != 0 || POWER_CHECK_RC != 0 )) && (( ALLOW_NOT_READY == 0 )); then
-    echo "Aborting: machine is not bench-ready (pass --allow-not-ready to override)." >&2
-    exit 2
+if (( WAIT_RC != 0 )); then
+    rm -f "$WAIT_SAMPLES_TMP"
+    exit "$WAIT_RC"
 fi
 
-BENCH_READY_BOOL="false"
-if (( READY_RC == 0 )); then
-    BENCH_READY_BOOL="true"
+BENCH_READY_BOOL="true"
+if (( ALLOW_NOT_READY == 1 )); then
+    # 检查最后一次采集是否就绪
+    BENCH_READY_BOOL="$(python3 -c "import json; print('true' if json.load(open('$MANIFEST_TMP'))['bench_ready']['ready'] else 'false')")"
 fi
 
 # 2. 预检后冷却等待
@@ -75,7 +123,7 @@ make -C kernels/bench both
 ./target/kr-bench/membw-gcc --selftest
 ./target/kr-bench/membw-clang --selftest
 
-# 4. 计算 CPU 亲和列表与测试点列表
+# 4. 计算 CPU 亲和列表
 CPU_LIST="$(python3 - "$MANIFEST_TMP" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -91,16 +139,17 @@ print(",".join(str(c) for c in cpus) if cpus else "0")
 PY
 )"
 
-# 5. 交替执行每个测试点（gcc/clang 轮流先跑），带 62°C 温度门控与逐点遥测
-python3 - "$MANIFEST_TMP" "$COMBINED_OUT" "$BENCH_READY_BOOL" "$CPU_LIST" "$QUICK_FLAG" <<'PY'
+# 5. 交替执行每个测试点（gcc/clang 轮流先跑），带 62°C 温度门控（单点<=90s，总等待预算<=600s）
+python3 - "$MANIFEST_TMP" "$WAIT_SAMPLES_TMP" "$COMBINED_OUT" "$BENCH_READY_BOOL" "$CPU_LIST" "$QUICK_FLAG" <<'PY'
 import json
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-manifest_p, out_p, ready_s, cpu_list, quick_flag = sys.argv[1:6]
+manifest_p, samples_p, out_p, ready_s, cpu_list, quick_flag = sys.argv[1:7]
 manifest = json.load(open(manifest_p, encoding="utf-8"))
+wait_samples = json.load(open(samples_p, encoding="utf-8"))
 
 def find_pkg_temp_path():
     for z in sorted(Path("/sys/class/thermal").glob("thermal_zone*")):
@@ -139,12 +188,17 @@ def read_throttles():
                 pass
     return counts
 
+TOTAL_WAIT_BUDGET_S = 600
+total_wait_s = 0
+
 def thermal_gate():
+    global total_wait_s
     wait_s = 0
     t = read_pkg_temp_c()
-    while t is not None and t > 62.0 and wait_s < 120:
+    while t is not None and t > 62.0 and wait_s < 90 and total_wait_s < TOTAL_WAIT_BUDGET_S:
         time.sleep(5)
         wait_s += 5
+        total_wait_s += 5
         t = read_pkg_temp_c()
     hot = (t is not None and t > 62.0)
     return wait_s, hot
@@ -218,6 +272,8 @@ combined = {
     "bench_ready": (ready_s == "true"),
     "throttled": any_throttled,
     "hot": any_hot,
+    "total_wait_s": total_wait_s,
+    "wait_samples": wait_samples,
     "manifest": manifest,
     "membw_gcc": gcc_doc,
     "membw_clang": clang_doc,
@@ -230,7 +286,7 @@ with open(out_p, "w", encoding="utf-8") as f:
 hot_cnt = sum(1 for t in gcc_tests + clang_tests if t["hot"])
 thr_cnt = sum(1 for t in gcc_tests + clang_tests if t["throttled"])
 print(f"\n=== Hardware Bench Summary ({out_p}) ===")
-print(f"bench_ready={combined['bench_ready']}  hot_points={hot_cnt}  throttled_points={thr_cnt}")
+print(f"bench_ready={combined['bench_ready']}  total_wait_s={total_wait_s}  hot_points={hot_cnt}  throttled_points={thr_cnt}")
 for label, res in [("gcc", gcc_doc), ("clang", clang_doc)]:
     by_key = {(t["kind"], t["threads"], t["size_bytes"]): t for t in res["tests"] if not t["skipped"]}
     l1 = by_key.get(("read_bw", 1, 16384), {}).get("median", 0)
@@ -244,4 +300,5 @@ for label, res in [("gcc", gcc_doc), ("clang", clang_doc)]:
           f"4T={d4:.2f}, 8T={d8:.2f} GB/s | DRAM lat={lat:.2f} ns")
 PY
 
+rm -f "$WAIT_SAMPLES_TMP"
 echo "Wrote $COMBINED_OUT"

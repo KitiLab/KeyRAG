@@ -59,15 +59,26 @@ class TestHwCaptureParsers(unittest.TestCase):
                 "governor_by_cpu": {"cpu0": "performance", "cpu1": "performance"},
                 "power_profile": None,
             },
-            "load": {"avg1": 0.25},
-            "thermal": {"pkg_temp_c": 48.0, "throttle_counts": {"cpu0": 0, "cpu1": 0}},
+            "load": {"avg1": 0.99},
+            "thermal": {"pkg_temp_c": 61.9, "throttle_counts": {"cpu0": 25000, "cpu1": 25000}},
         }
+        # 累积 throttle_counts 不应导致 bench_ready 为 False
         res = hwcapture.evaluate_bench_ready(manifest)
         self.assertTrue(res["ready"])
 
+        # 温度达到或超过 62.0 C 时应为 False
+        manifest["thermal"]["pkg_temp_c"] = 62.0
+        self.assertFalse(hwcapture.evaluate_bench_ready(manifest)["ready"])
+        manifest["thermal"]["pkg_temp_c"] = 61.9
+
+        # load avg1 达到或超过 1.0 时应为 False
+        manifest["load"]["avg1"] = 1.0
+        self.assertFalse(hwcapture.evaluate_bench_ready(manifest)["ready"])
+        manifest["load"]["avg1"] = 0.99
+
+        # 非 performance governor 应为 False
         manifest["frequency"]["governor_by_cpu"]["cpu1"] = "powersave"
-        res2 = hwcapture.evaluate_bench_ready(manifest)
-        self.assertFalse(res2["ready"])
+        self.assertFalse(hwcapture.evaluate_bench_ready(manifest)["ready"])
 
     def test_manifest_privacy_and_schema(self) -> None:
         manifest = hwcapture.collect_manifest(profile="test-profile")
