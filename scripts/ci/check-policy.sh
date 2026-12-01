@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 仓库策略门禁脚本：检查 R1-R7 合规性（零依赖、unsafe 隔离、大文件/产物、密钥泄露、必需文档、工作流固定 SHA 与最小权限）。
+# 仓库策略门禁脚本：检查 R1-R7 合规性（零依赖、unsafe 隔离与 SAFETY 注释、产物/密钥、必需文档、工作流权限与固定 SHA）。
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -16,14 +16,15 @@ report_fail() {
     printf "FAIL  %s: %s\n" "$1" "$2"
 }
 
-# R1: 零 crates.io / git 依赖检查（仅允许 workspace 内 kr-* path 依赖）
+# R1: 零 crates.io / git 依赖检查（覆盖仓库任意深度的被跟踪 Cargo.toml，仅允许 workspace 内 kr-* path 依赖）
 if python3 - <<'PY'
-import glob
+import subprocess
 import sys
 import tomllib
 
 bad = []
-toml_files = ["Cargo.toml"] + sorted(glob.glob("crates/*/Cargo.toml"))
+tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+toml_files = sorted(p for p in tracked if p == "Cargo.toml" or p.endswith("/Cargo.toml"))
 
 def check_dep_table(path, section, tbl):
     if not isinstance(tbl, dict):
@@ -62,7 +63,7 @@ if bad:
     sys.exit(1)
 PY
 then
-    report_pass "R1" "zero crates.io/git dependencies"
+    report_pass "R1" "zero crates.io/git dependencies across all tracked Cargo.toml"
 else
     report_fail "R1" "disallowed dependency found in Cargo.toml"
 fi
@@ -78,35 +79,117 @@ else
     report_pass "R2" "Cargo.lock absent (no external sources)"
 fi
 
-# R3: crates/**/*.rs 中 unsafe 仅允许出现在 kr-kernels、kr-capi、kr-format/src/mmap*.rs（含 unsafe_code 的行豁免）
+# R3: 剥离注释与字符串字面量后检查全仓库被跟踪 .rs 文件中的 unsafe，并验证允许路径内每个 unsafe 均有 SAFETY 注释
 if python3 - <<'PY'
 import re
 import subprocess
 import sys
 
-files = subprocess.check_output(["git", "ls-files", "crates"], text=True).splitlines()
+def strip_comments_and_strings(src: str) -> str:
+    """将 Rust 源码中的注释与字符串字面量替换为空格，保留换行符以维持行号对齐。"""
+    out = []
+    i = 0
+    n = len(src)
+    block_depth = 0
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "*":
+            block_depth = 1
+            out.append("  ")
+            i += 2
+        elif ch == "r" and (nxt == '"' or nxt == "#"):
+            # 原始字符串 r"..." / r#"..."#
+            j = i + 1
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                out.extend(" " * (j - i + 1))
+                i = j + 1
+                while i < n:
+                    if src[i] == '"':
+                        if src[i + 1 : i + 1 + hashes] == "#" * hashes:
+                            out.extend(" " * (1 + hashes))
+                            i += 1 + hashes
+                            break
+                    out.append("\n" if src[i] == "\n" else " ")
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+        elif ch == '"':
+            out.append(" ")
+            i += 1
+            while i < n:
+                if src[i] == "\\" and i + 1 < n:
+                    out.append(" ")
+                    out.append("\n" if src[i + 1] == "\n" else " ")
+                    i += 2
+                elif src[i] == '"':
+                    out.append(" ")
+                    i += 1
+                    break
+                else:
+                    out.append("\n" if src[i] == "\n" else " ")
+                    i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+rs_files = sorted(p for p in tracked if p.endswith(".rs"))
 bad = []
 word_re = re.compile(r"\bunsafe\b")
+unsafe_item_re = re.compile(r"\bunsafe\s*(?:\{|fn\b|impl\b)")
 
-for p in files:
-    if not p.endswith(".rs"):
-        continue
+for p in rs_files:
     allowed = (
         p.startswith("crates/kr-kernels/")
         or p.startswith("crates/kr-capi/")
         or (p.startswith("crates/kr-format/src/mmap") and p.endswith(".rs"))
     )
-    if allowed:
-        continue
     try:
-        with open(p, "r", encoding="utf-8", errors="replace") as f:
-            for lineno, line in enumerate(f, 1):
-                if "unsafe_code" in line:
-                    continue
-                if word_re.search(line):
-                    bad.append(f"{p}:{lineno}: {line.strip()}")
+        raw = open(p, "r", encoding="utf-8", errors="replace").read()
     except OSError:
-        pass
+        continue
+    raw_lines = raw.splitlines()
+    stripped_lines = strip_comments_and_strings(raw).splitlines()
+
+    for idx, line in enumerate(stripped_lines):
+        lineno = idx + 1
+        if not allowed:
+            if word_re.search(line):
+                bad.append(f"{p}:{lineno}: disallowed unsafe: {raw_lines[idx].strip()}")
+        else:
+            if unsafe_item_re.search(line):
+                start = max(0, idx - 5)
+                window = "\n".join(raw_lines[start:idx])
+                if "SAFETY:" not in window and "# Safety" not in window:
+                    bad.append(f"{p}:{lineno}: missing SAFETY: or # Safety comment within 5 preceding lines")
 
 if bad:
     for b in bad:
@@ -114,9 +197,9 @@ if bad:
     sys.exit(1)
 PY
 then
-    report_pass "R3" "unsafe quarantined to allowed crates/modules"
+    report_pass "R3" "unsafe quarantined with SAFETY comments across all tracked .rs"
 else
-    report_fail "R3" "unsafe found outside kr-kernels, kr-capi, and kr-format/src/mmap*.rs"
+    report_fail "R3" "unsafe policy violation"
 fi
 
 # R4: 禁止跟踪二进制/产物扩展名或超过 1 MiB 的文件
@@ -201,7 +284,7 @@ else
     report_fail "R6" "missing required files: ${R6_MISSING[*]}"
 fi
 
-# R7: GitHub Actions 工作流固定 40 位 hex SHA（含版本注释）及顶层最小权限检查
+# R7: GitHub Actions 工作流卫生检查（所有层级的 permissions 块、禁用危险触发器/runner/secrets、40 位 SHA 固定）
 if python3 - <<'PY'
 import glob
 import re
@@ -210,29 +293,68 @@ import sys
 workflows = sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml"))
 uses_re = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)(?:\s+#\s*(.+))?$")
 sha_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+perm_line_re = re.compile(r"^(\s*)permissions:\s*(.*)$")
+banned_re = re.compile(r"(?:pull_request_target|workflow_run|self-hosted|secrets\.)")
 bad = []
 
 for wf in workflows:
     with open(wf, "r", encoding="utf-8") as f:
         lines = f.read().splitlines()
 
-    # 检查顶层 permissions 块是否仅授予 contents: read
-    top_perms = {}
-    in_perm = False
-    for line in lines:
-        if re.match(r"^permissions:\s*$", line):
-            in_perm = True
-            continue
-        if in_perm:
-            if line and not line[0].isspace():
-                in_perm = False
-            elif line.strip() and not line.strip().startswith("#"):
-                k, _, v = line.strip().partition(":")
-                top_perms[k.strip()] = v.strip()
-    if top_perms != {"contents": "read"}:
-        bad.append(f"{wf}: top-level permissions must be strictly 'contents: read' (got {top_perms!r})")
+    # 1. 禁用模式检查
+    for lineno, line in enumerate(lines, 1):
+        stripped = line.split("#", 1)[0]
+        m_ban = banned_re.search(stripped)
+        if m_ban:
+            bad.append(f"{wf}:{lineno}: banned pattern '{m_ban.group(0)}'")
 
-    # 检查所有 uses: 行
+    # 2. 检查所有 permissions: 块（顶层必须为 contents: read，Job 层仅允许 read 或 none，禁止标量或 write）
+    has_top_perm = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = perm_line_re.match(line)
+        if not m:
+            i += 1
+            continue
+        indent = len(m.group(1))
+        inline_val = m.group(2).split("#", 1)[0].strip()
+        if inline_val:
+            bad.append(f"{wf}:{i+1}: scalar permissions '{inline_val}' is forbidden")
+            i += 1
+            continue
+        block = {}
+        j = i + 1
+        while j < len(lines):
+            sub = lines[j]
+            if not sub.strip() or sub.strip().startswith("#"):
+                j += 1
+                continue
+            sub_indent = len(sub) - len(sub.lstrip(" "))
+            if sub_indent <= indent:
+                break
+            if ":" in sub:
+                k, _, v = sub.strip().partition(":")
+                v_clean = v.split("#", 1)[0].strip().strip("'\"")
+                block[k.strip()] = v_clean
+            j += 1
+
+        if indent == 0:
+            has_top_perm = True
+            if block != {"contents": "read"}:
+                bad.append(f"{wf}:{i+1}: top-level permissions must be strictly 'contents: read' (got {block!r})")
+        else:
+            if not block:
+                bad.append(f"{wf}:{i+1}: empty job-level permissions block")
+            for k, v in block.items():
+                if v not in ("read", "none"):
+                    bad.append(f"{wf}:{i+1}: job-level permission '{k}: {v}' must be 'read' or 'none'")
+        i = j
+
+    if not has_top_perm:
+        bad.append(f"{wf}: missing top-level permissions: contents: read block")
+
+    # 3. 检查所有 uses: 行是否固定 40 位 hex SHA 并附带版本注释
     for lineno, line in enumerate(lines, 1):
         m = uses_re.match(line)
         if not m:
@@ -247,7 +369,7 @@ if bad:
     sys.exit(1)
 PY
 then
-    report_pass "R7" "workflows pinned to 40-hex SHA with contents: read permissions"
+    report_pass "R7" "workflows pinned, least-privilege permissions verified, no banned patterns"
 else
     report_fail "R7" "workflow hygiene violation"
 fi

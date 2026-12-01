@@ -1,4 +1,4 @@
-"""scripts/ci/check-policy.sh 单元测试（使用临时 git 仓库验证 R1-R7）。"""
+"""scripts/ci/check-policy.sh 单元测试（覆盖 R1-R7 全部规则与 M1/m2/m3/m4 边界条件）。"""
 
 from __future__ import annotations
 
@@ -21,11 +21,9 @@ class TestCheckPolicy(unittest.TestCase):
         subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp, check=True, capture_output=True)
 
-        # 复制策略脚本
         (tmp / "scripts" / "ci").mkdir(parents=True)
         shutil.copy2(POLICY_SCRIPT, tmp / "scripts" / "ci" / "check-policy.sh")
 
-        # 必需文件 (R6)
         (tmp / "docs" / "decisions").mkdir(parents=True)
         for rel in (
             "LICENSE",
@@ -38,9 +36,10 @@ class TestCheckPolicy(unittest.TestCase):
         ):
             (tmp / rel).write_text("ok\n", encoding="utf-8")
 
-        # Cargo.toml 与 Cargo.lock (R1, R2)
         (tmp / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/kr-engine"]\n', encoding="utf-8")
-        (tmp / "Cargo.lock").write_text('version = 3\n[[package]]\nname = "kr-engine"\nversion = "0.0.0"\n', encoding="utf-8")
+        (tmp / "Cargo.lock").write_text(
+            'version = 3\n[[package]]\nname = "kr-engine"\nversion = "0.0.0"\n', encoding="utf-8"
+        )
 
         (tmp / "crates" / "kr-engine" / "src").mkdir(parents=True)
         (tmp / "crates" / "kr-engine" / "Cargo.toml").write_text(
@@ -50,7 +49,6 @@ class TestCheckPolicy(unittest.TestCase):
             "#![forbid(unsafe_code)]\npub fn ok() {}\n", encoding="utf-8"
         )
 
-        # 工作流 (R7)
         (tmp / ".github" / "workflows").mkdir(parents=True)
         (tmp / ".github" / "workflows" / "ci.yml").write_text(
             "name: CI\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
@@ -86,6 +84,18 @@ class TestCheckPolicy(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("FAIL  R1", res.stdout)
 
+    def test_r1_bench_harness_dep_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "bench" / "harness").mkdir(parents=True)
+        (repo / "bench" / "harness" / "Cargo.toml").write_text(
+            '[package]\nname = "harness"\nversion = "0.0.0"\n[dependencies]\nserde = "1"\n',
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "bench/harness/Cargo.toml"], cwd=repo, check=True, capture_output=True)
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R1", res.stdout)
+
     def test_r2_cargo_lock_source_fails(self) -> None:
         repo = self._make_clean_repo()
         (repo / "Cargo.lock").write_text(
@@ -105,10 +115,61 @@ class TestCheckPolicy(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("FAIL  R3", res.stdout)
 
+    def test_r3_bench_harness_unsafe_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "bench" / "harness" / "src").mkdir(parents=True)
+        (repo / "bench" / "harness" / "src" / "lib.rs").write_text(
+            "pub fn bad() { unsafe {} }\n", encoding="utf-8"
+        )
+        subprocess.run(["git", "add", "bench/harness/src/lib.rs"], cwd=repo, check=True, capture_output=True)
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R3", res.stdout)
+
+    def test_r3_prose_in_doc_comment_passes(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "crates" / "kr-engine" / "src" / "lib.rs").write_text(
+            '#![forbid(unsafe_code)]\n/// no unsafe code here\n/* also no unsafe here */\npub fn ok() { let _ = "unsafe"; }\n',
+            encoding="utf-8",
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_r3_allowed_crate_with_safety_comment_passes(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "crates" / "kr-kernels" / "src").mkdir(parents=True)
+        (repo / "crates" / "kr-kernels" / "src" / "lib.rs").write_text(
+            "pub fn ok() {\n    // SAFETY: trivial empty block\n    unsafe {}\n}\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "crates/kr-kernels/src/lib.rs"], cwd=repo, check=True, capture_output=True)
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_r3_allowed_crate_without_safety_comment_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "crates" / "kr-kernels" / "src").mkdir(parents=True)
+        (repo / "crates" / "kr-kernels" / "src" / "lib.rs").write_text(
+            "pub fn bad() {\n    unsafe {}\n}\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "crates/kr-kernels/src/lib.rs"], cwd=repo, check=True, capture_output=True)
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R3", res.stdout)
+
     def test_r4_binary_extension_fails(self) -> None:
         repo = self._make_clean_repo()
         (repo / "artifact.krseg").write_bytes(b"KRSEG")
         subprocess.run(["git", "add", "artifact.krseg"], cwd=repo, check=True, capture_output=True)
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R4", res.stdout)
+
+    def test_r4_over_1mib_file_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "big.dat").write_bytes(b"x" * (1536 * 1024))
+        subprocess.run(["git", "add", "big.dat"], cwd=repo, check=True, capture_output=True)
         res = self._run_policy(repo)
         self.assertEqual(res.returncode, 1)
         self.assertIn("FAIL  R4", res.stdout)
@@ -139,6 +200,51 @@ class TestCheckPolicy(unittest.TestCase):
         res = self._run_policy(repo)
         self.assertEqual(res.returncode, 1)
         self.assertIn("FAIL  R7", res.stdout)
+
+    def test_r7_job_level_write_all_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / ".github" / "workflows" / "ci.yml").write_text(
+            "name: CI\npermissions:\n  contents: read\njobs:\n  test:\n    permissions: write-all\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - uses: actions/checkout@{DUMMY_SHA} # v7.0.1\n",
+            encoding="utf-8",
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R7", res.stdout)
+
+    def test_r7_job_level_contents_write_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / ".github" / "workflows" / "ci.yml").write_text(
+            "name: CI\npermissions:\n  contents: read\njobs:\n  test:\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - uses: actions/checkout@{DUMMY_SHA} # v7.0.1\n",
+            encoding="utf-8",
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R7", res.stdout)
+
+    def test_r7_job_level_read_only_passes(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / ".github" / "workflows" / "ci.yml").write_text(
+            "name: CI\npermissions:\n  contents: read\njobs:\n  test:\n    permissions:\n      contents: read\n      issues: none\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - uses: actions/checkout@{DUMMY_SHA} # v7.0.1\n",
+            encoding="utf-8",
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_r7_banned_patterns_fail(self) -> None:
+        for pat in ("pull_request_target:", "workflow_run:", "runs-on: self-hosted", "token: ${{ secrets.MY_KEY }}"):
+            with self.subTest(pat=pat):
+                repo = self._make_clean_repo()
+                (repo / ".github" / "workflows" / "ci.yml").write_text(
+                    f"name: CI\n# test\non:\n  {pat}\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+                    f"      - uses: actions/checkout@{DUMMY_SHA} # v7.0.1\n",
+                    encoding="utf-8",
+                )
+                res = self._run_policy(repo)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("FAIL  R7", res.stdout)
 
 
 if __name__ == "__main__":
