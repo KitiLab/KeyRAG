@@ -71,7 +71,7 @@ def load_and_verify_dataset(dataset_dir: Path) -> LoadedDataset:
     corpus_ids: set[str] = set()
     corpus_text = _read_utf8_strict(dataset_dir / "corpus.jsonl")
     doc_count = 0
-    for lineno, line in enumerate(corpus_text.splitlines(), 1):
+    for lineno, line in enumerate(corpus_text.split("\n"), 1):
         if not line.strip():
             continue
         doc_count += 1
@@ -94,7 +94,7 @@ def load_and_verify_dataset(dataset_dir: Path) -> LoadedDataset:
     query_ids: list[str] = []
     query_id_set: set[str] = set()
     queries_text = _read_utf8_strict(dataset_dir / "queries.jsonl")
-    for lineno, line in enumerate(queries_text.splitlines(), 1):
+    for lineno, line in enumerate(queries_text.split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -115,7 +115,7 @@ def load_and_verify_dataset(dataset_dir: Path) -> LoadedDataset:
         raise DatasetError(f"queries count mismatch: expected {manifest['queries']}, got {len(query_ids)}")
 
     qrels_text = _read_utf8_strict(dataset_dir / "qrels.tsv")
-    qrels_lines = qrels_text.splitlines()
+    qrels_lines = qrels_text.split("\n")
     if not qrels_lines or qrels_lines[0] != "query-id\tcorpus-id\tscore":
         raise DatasetError("qrels.tsv: first line must be 'query-id\\tcorpus-id\\tscore'")
     qrels: dict[str, dict[str, int]] = {}
