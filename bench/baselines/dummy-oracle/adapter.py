@@ -33,9 +33,9 @@ class OracleAdapter(BaseAdapter):
 
     def build(self, config: dict[str, Any]) -> int | None:
         self.qrels.clear()
-        qrels_path = config.get("qrels_path")
-        if qrels_path:
-            with Path(qrels_path).open("r", encoding="utf-8") as f:
+        gt_path = config.get("ground_truth_path")
+        if gt_path:
+            with Path(gt_path).open("r", encoding="utf-8") as f:
                 _ = f.readline()
                 for line in f:
                     parts = line.strip().split("\t")

@@ -10,8 +10,21 @@ from pathlib import Path
 from kr_bench.registry import discover_datasets, discover_systems, find_repo_root
 from kr_bench.report import format_markdown_report
 from kr_bench.result import validate_result
-from kr_bench.runner import run_benchmark
+from kr_bench.runner import PreflightError, run_benchmark
 from kr_bench.toy_dataset import ensure_toy_dataset
+
+
+def _parse_timeouts(items: list[str] | None) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for item in items or []:
+        cmd, sep, val = item.partition("=")
+        if not sep or not cmd:
+            raise ValueError(f"invalid --timeout '{item}' (expected CMD=SECONDS)")
+        sec = float(val)
+        if sec <= 0:
+            raise ValueError(f"--timeout seconds must be > 0, got {sec}")
+        out[cmd] = sec
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--passes", type=int, default=3)
     p_run.add_argument("--seed", type=int, default=1234)
     p_run.add_argument("--cpus", default=None, help="CPU list for taskset pinning")
+    p_run.add_argument("--timeout", action="append", default=None, help="Override timeout: CMD=SECONDS")
     p_run.add_argument("--allow-not-ready", action="store_true")
 
     p_val = sub.add_parser("validate", help="Validate a result directory")
@@ -55,7 +69,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.subcmd == "run":
-        cfg_override = json.loads(args.config) if args.config else None
+        try:
+            cfg_override = json.loads(args.config) if args.config else None
+            timeouts = _parse_timeouts(args.timeout)
+        except Exception as exc:
+            print(f"PREFLIGHT ERROR: {exc}", file=sys.stderr)
+            return 2
+
         try:
             run_dir, result = run_benchmark(
                 args.system,
@@ -67,19 +87,24 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed,
                 cpus=args.cpus,
                 allow_not_ready=args.allow_not_ready,
+                timeouts=timeouts,
                 repo_root=root,
             )
+        except PreflightError as exc:
+            print(f"PREFLIGHT ERROR: {exc}", file=sys.stderr)
+            return 2
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
+
         print(f"run_dir={run_dir}")
+        if result["status"] != "ok":
+            print(f"status=error error={result['error']}", file=sys.stderr)
+            return 1
         print(
             f"status={result['status']} ndcg@10={result['metrics']['quality']['ndcg@10']:.4f} "
             f"p50_ns={result['metrics']['latency']['p50_ns']}"
         )
-        if result["status"] != "ok":
-            print(f"error={result['error']}", file=sys.stderr)
-            return 1
         return 0
 
     if args.subcmd == "validate":

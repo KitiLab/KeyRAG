@@ -1,41 +1,102 @@
-"""检索质量指标与延迟分位数计算模块。"""
+"""检索质量指标、严格 run.trec 解析与延迟分位数计算模块。"""
 
 from __future__ import annotations
 
 import math
+import re
 import statistics
 import struct
 from pathlib import Path
 from typing import Any
 
 
-def parse_trec_run(trec_path: Path) -> dict[str, list[str]]:
-    """解析 TREC run 文件，按 rank 升序返回每个 query_id 的去重 doc_id 列表。"""
-    per_q: dict[str, list[tuple[int, str]]] = {}
-    if not trec_path.is_file():
-        return {}
-    with trec_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split()
-            if len(parts) < 6:
-                continue
-            qid, _q0, doc_id, rank_s = parts[0], parts[1], parts[2], parts[3]
-            per_q.setdefault(qid, []).append((int(rank_s), doc_id))
+class TrecValidationError(ValueError):
+    """run.trec 违反协议格式规则时抛出。"""
 
-    out: dict[str, list[str]] = {}
-    for qid, items in per_q.items():
-        items.sort(key=lambda x: x[0])
-        seen: set[str] = set()
-        dedup: list[str] = []
-        for _rank, doc_id in items:
-            if doc_id not in seen:
-                seen.add(doc_id)
-                dedup.append(doc_id)
-        out[qid] = dedup
-    return out
+
+def parse_trec_run(
+    trec_path: Path,
+    *,
+    valid_qids: set[str] | None = None,
+    valid_docids: set[str] | None = None,
+    k: int | None = None,
+) -> dict[str, list[str]]:
+    """严格解析并校验 TREC run 文件，绝不静默跳过或去重；最多报告 5 条违规。"""
+    if not trec_path.is_file():
+        raise TrecValidationError(f"missing {trec_path}")
+
+    raw_text = trec_path.read_bytes().decode("utf-8", errors="strict")
+    violations: list[str] = []
+    rankings: dict[str, list[str]] = {}
+
+    seen_qids: set[str] = set()
+    current_qid: str | None = None
+    expected_rank = 1
+    prev_score = float("inf")
+    seen_docs: set[str] = set()
+
+    def add_violation(lineno: int, msg: str) -> None:
+        if len(violations) < 5:
+            violations.append(f"line {lineno}: {msg}")
+
+    for lineno, line in enumerate(raw_text.splitlines(), 1):
+        if not line:
+            continue
+        parts = re.split(r"[ \t]", line)
+        if len(parts) != 6 or any(p == "" for p in parts):
+            add_violation(lineno, f"expected 6 single-space/tab separated fields, got {line!r}")
+            continue
+        qid, q0, docid, rank_s, score_s, _runname = parts
+        if q0 != "Q0":
+            add_violation(lineno, f"field 2 must be 'Q0', got {q0!r}")
+        if valid_qids is not None and qid not in valid_qids:
+            add_violation(lineno, f"unknown query id {qid!r}")
+        if valid_docids is not None and docid not in valid_docids:
+            add_violation(lineno, f"unknown document id {docid!r}")
+
+        try:
+            rank = int(rank_s)
+        except ValueError:
+            add_violation(lineno, f"non-integer rank {rank_s!r}")
+            continue
+
+        try:
+            score = float(score_s)
+        except ValueError:
+            add_violation(lineno, f"non-numeric score {score_s!r}")
+            continue
+        if not math.isfinite(score):
+            add_violation(lineno, f"non-finite score {score_s!r}")
+            continue
+
+        if qid != current_qid:
+            if qid in seen_qids:
+                add_violation(lineno, f"non-contiguous query block for {qid!r}")
+                continue
+            seen_qids.add(qid)
+            current_qid = qid
+            expected_rank = 1
+            prev_score = float("inf")
+            seen_docs = set()
+            rankings[qid] = []
+
+        if rank != expected_rank:
+            add_violation(lineno, f"expected rank {expected_rank} for {qid!r}, got {rank}")
+        if k is not None and rank > k:
+            add_violation(lineno, f"rank {rank} exceeds k={k} for {qid!r}")
+        if docid in seen_docs:
+            add_violation(lineno, f"duplicate document id {docid!r} in query {qid!r}")
+        if score > prev_score:
+            add_violation(lineno, f"score {score} increased with rank (prev {prev_score}) in {qid!r}")
+
+        seen_docs.add(docid)
+        rankings[qid].append(docid)
+        expected_rank += 1
+        prev_score = score
+
+    if violations:
+        raise TrecValidationError("run.trec validation failed: " + "; ".join(violations))
+    return rankings
 
 
 def compute_quality_metrics(
@@ -43,7 +104,7 @@ def compute_quality_metrics(
     rankings: dict[str, list[str]],
     query_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """按 specs/bench-result-format.md 公式计算质量指标均值。"""
+    """按 specs/bench-result-format.md 计算质量指标宏均值与 queries_without_results。"""
     all_qids = query_ids if query_ids is not None else sorted(qrels.keys())
 
     ndcg10_vals: list[float] = []
@@ -53,6 +114,7 @@ def compute_quality_metrics(
     mrr10_vals: list[float] = []
     prec10_vals: list[float] = []
     without_rel = 0
+    without_res = 0
 
     for qid in all_qids:
         q_rel = qrels.get(qid, {})
@@ -63,6 +125,8 @@ def compute_quality_metrics(
 
         total_rel = len(pos_rels)
         ranked = rankings.get(qid, [])
+        if not ranked:
+            without_res += 1
 
         ndcg10_vals.append(_ndcg_at_k(ranked, q_rel, pos_rels, 10))
         ndcg100_vals.append(_ndcg_at_k(ranked, q_rel, pos_rels, 100))
@@ -94,6 +158,7 @@ def compute_quality_metrics(
             "precision@10": 0.0,
             "queries_scored": 0,
             "queries_without_relevant": without_rel,
+            "queries_without_results": without_res,
         }
 
     return {
@@ -105,6 +170,7 @@ def compute_quality_metrics(
         "precision@10": sum(prec10_vals) / scored,
         "queries_scored": scored,
         "queries_without_relevant": without_rel,
+        "queries_without_results": without_res,
     }
 
 
@@ -161,9 +227,12 @@ def compute_latency_stats(samples_ns: list[int]) -> dict[str, Any]:
 
 
 def read_latencies_u64le(path: Path) -> list[int]:
-    """读取小端 uint64 纳秒延迟二进制文件。"""
+    """读取小端 uint64 纳秒延迟二进制文件，拒绝 0 ns 非法值。"""
     raw = path.read_bytes()
     if len(raw) % 8 != 0:
         raise ValueError(f"latencies.u64le byte length {len(raw)} is not a multiple of 8")
     count = len(raw) // 8
-    return list(struct.unpack(f"<{count}Q", raw)) if count else []
+    vals = list(struct.unpack(f"<{count}Q", raw)) if count else []
+    if any(v == 0 for v in vals):
+        raise ValueError("latencies.u64le contains invalid 0 ns latency")
+    return vals

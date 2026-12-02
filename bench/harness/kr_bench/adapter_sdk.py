@@ -1,4 +1,4 @@
-"""Python 适配器标准 SDK：封装 kr-adapter/1 控制循环、预热与单次查询纳秒计时。"""
+"""Python 适配器标准 SDK：封装 kr-adapter/1 关联 ID 控制循环、预热与单次查询纳秒计时。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import struct
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 
 class BaseAdapter:
@@ -17,7 +17,9 @@ class BaseAdapter:
     version: str = "0.1.0"
     mode: str = "in_process"
     test_only: bool = True
-    notes: str = "Python 3 stdlib"
+    language: str = "Python 3 stdlib"
+    notes: str = ""
+    endpoint: str | None = None
 
     def load_corpus(self, path: Path) -> int:
         raise NotImplementedError
@@ -42,40 +44,52 @@ def _load_queries(queries_path: Path) -> list[tuple[str, str]]:
 
 
 def run_adapter_loop(adapter: BaseAdapter) -> int:
-    """运行 kr-adapter/1 行协议主循环，仅向 stdout 输出单行 JSON 响应。"""
+    """运行 kr-adapter/1 行协议主循环，回显请求 id 且仅向 stdout 输出单行 JSON 响应。"""
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
             continue
+        req_id: Any = None
         try:
             req = json.loads(line)
+            req_id = req.get("id")
             cmd = req.get("cmd")
         except Exception as exc:
-            _write_resp({"ok": False, "error": f"invalid request json: {exc}"})
+            _write_resp({"ok": False, "id": req_id, "error": f"invalid request json: {exc}"})
             continue
 
         try:
             if cmd == "hello":
-                _write_resp(
-                    {
-                        "ok": True,
-                        "name": adapter.name,
-                        "version": adapter.version,
-                        "mode": adapter.mode,
-                        "test_only": bool(adapter.test_only),
-                        "notes": adapter.notes,
-                    }
-                )
+                resp: dict[str, Any] = {
+                    "ok": True,
+                    "id": req_id,
+                    "protocol": "kr-adapter/1",
+                    "name": adapter.name,
+                    "version": adapter.version,
+                    "mode": adapter.mode,
+                    "test_only": bool(adapter.test_only),
+                    "language": adapter.language,
+                    "notes": adapter.notes,
+                }
+                if adapter.mode == "service" and adapter.endpoint:
+                    resp["endpoint"] = adapter.endpoint
+                _write_resp(resp)
             elif cmd == "load_corpus":
                 t0 = time.perf_counter()
                 docs = adapter.load_corpus(Path(req["path"]))
-                _write_resp({"ok": True, "docs": int(docs), "seconds": round(time.perf_counter() - t0, 6)})
+                _write_resp({"ok": True, "id": req_id, "docs": int(docs), "seconds": round(time.perf_counter() - t0, 6)})
             elif cmd == "build":
                 t0 = time.perf_counter()
-                idx_bytes = adapter.build(req.get("config") or {})
+                cfg = dict(req.get("config") or {})
+                if "seed" in req:
+                    cfg.setdefault("seed", req["seed"])
+                if "scratch_dir" in req:
+                    cfg.setdefault("scratch_dir", req["scratch_dir"])
+                idx_bytes = adapter.build(cfg)
                 _write_resp(
                     {
                         "ok": True,
+                        "id": req_id,
                         "seconds": round(time.perf_counter() - t0, 6),
                         "index_bytes": idx_bytes,
                     }
@@ -83,6 +97,7 @@ def run_adapter_loop(adapter: BaseAdapter) -> int:
             elif cmd == "query_batch":
                 resp = _handle_query_batch(
                     adapter,
+                    req_id,
                     Path(req["queries_path"]),
                     int(req["k"]),
                     int(req["warmup_passes"]),
@@ -91,17 +106,18 @@ def run_adapter_loop(adapter: BaseAdapter) -> int:
                 )
                 _write_resp(resp)
             elif cmd == "shutdown":
-                _write_resp({"ok": True})
+                _write_resp({"ok": True, "id": req_id})
                 return 0
             else:
-                _write_resp({"ok": False, "error": f"unknown command: {cmd}"})
+                _write_resp({"ok": False, "id": req_id, "error": f"unknown command: {cmd}"})
         except Exception as exc:
-            _write_resp({"ok": False, "error": str(exc)})
+            _write_resp({"ok": False, "id": req_id, "error": str(exc)})
     return 0
 
 
 def _handle_query_batch(
     adapter: BaseAdapter,
+    req_id: Any,
     queries_path: Path,
     k: int,
     warmup_passes: int,
@@ -127,7 +143,7 @@ def _handle_query_batch(
             t0 = time.perf_counter_ns()
             hits = adapter.search(qid, qtext, k)[:k]
             dt = time.perf_counter_ns() - t0
-            latencies.append(max(0, int(dt)))
+            latencies.append(max(1, int(dt)))
             pass_docids.append((qid, tuple(doc_id for doc_id, _ in hits)))
             if p_idx == timed_passes - 1:
                 pass_full.append((qid, hits))
@@ -143,14 +159,17 @@ def _handle_query_batch(
         for qid, hits in final_rankings:
             for rank, (doc_id, score) in enumerate(hits, start=1):
                 f.write(f"{qid} Q0 {doc_id} {rank} {score:.6f} {adapter.name}\n")
+        f.flush()
 
     lat_path = out_dir / "latencies.u64le"
     with lat_path.open("wb") as f:
         if latencies:
             f.write(struct.pack(f"<{len(latencies)}Q", *latencies))
+        f.flush()
 
     return {
         "ok": True,
+        "id": req_id,
         "queries": len(queries),
         "passes": timed_passes,
         "rank_stable": rank_stable,

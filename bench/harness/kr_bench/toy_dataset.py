@@ -1,4 +1,4 @@
-"""确定性合成 Toy 数据集生成器（200 篇文档、20 条查询、10 个主题）。"""
+"""确定性合成 Toy 数据集生成器（200 篇文档、20 条查询、10 个主题，含跨主题噪声与长尾相关文档）。"""
 
 from __future__ import annotations
 
@@ -17,49 +17,62 @@ def _sha256_file(path: Path) -> str:
 
 
 def ensure_toy_dataset(target_dir: Path, seed: int = 1234) -> Path:
-    """若目标目录尚无 dataset.json，则使用固定种子确定性生成 toy 数据集。"""
+    """若目标目录尚无 dataset.json，则使用固定种子确定性生成带噪声的 toy 数据集。"""
     if (target_dir / "dataset.json").is_file():
         return target_dir
 
     target_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
 
-    # 10 个主题，每个主题 30 个专属词 + 共享填充词，保证 BM25 显著优于随机基线
     num_topics = 10
     topic_vocab = [[f"t{t}kw{w}" for w in range(30)] for t in range(num_topics)]
     filler_vocab = [f"common{w}" for w in range(40)]
 
     docs_per_topic = 20
     corpus_lines: list[str] = []
-    doc_topics: dict[str, int] = {}
     doc_grade_hint: dict[str, int] = {}
 
     for t in range(num_topics):
+        other_topics = [ot for ot in range(num_topics) if ot != t]
         for d in range(docs_per_topic):
             doc_idx = t * docs_per_topic + d
             doc_id = f"doc-{doc_idx:04d}"
-            doc_topics[doc_id] = t
-            # 前 10 篇使用更多核心主题词（qrels 等级 2），后 10 篇使用较少主题词（等级 1）
-            grade = 2 if d < 10 else 1
-            doc_grade_hint[doc_id] = grade
+            # 前 8 篇为高相关（grade 2，较多核心词）；中间 7 篇为普通相关（grade 1）；后 5 篇为弱词汇重合（grade 1）
+            if d < 8:
+                grade = 2
+                kw_count = 10
+                kw_words = [rng.choice(topic_vocab[t][:14]) for _ in range(kw_count)]
+                noise_words = [rng.choice(topic_vocab[rng.choice(other_topics)]) for _ in range(2)]
+            elif d < 15:
+                grade = 1
+                kw_count = 4
+                kw_words = [rng.choice(topic_vocab[t][10:25]) for _ in range(kw_count)]
+                noise_words = [rng.choice(topic_vocab[rng.choice(other_topics)]) for _ in range(5)]
+            else:
+                grade = 1
+                kw_count = 2
+                kw_words = [rng.choice(topic_vocab[t][18:]) for _ in range(kw_count)]
+                noise_words = [rng.choice(topic_vocab[rng.choice(other_topics)]) for _ in range(8)]
 
-            kw_count = 14 if grade == 2 else 6
-            kw_words = [rng.choice(topic_vocab[t][:15] if grade == 2 else topic_vocab[t][10:]) for _ in range(kw_count)]
+            doc_grade_hint[doc_id] = grade
             fill_words = [rng.choice(filler_vocab) for _ in range(18)]
-            tokens = kw_words + fill_words
+            tokens = kw_words + noise_words + fill_words
             rng.shuffle(tokens)
-            title = f"Topic {t} Document {d} " + " ".join(kw_words[:3])
+            title = f"Topic {t} Document {d}"
             text = " ".join(tokens)
             corpus_lines.append(json.dumps({"_id": doc_id, "title": title, "text": text}, separators=(",", ":")))
 
     queries_lines: list[str] = []
     qrel_lines: list[str] = ["query-id\tcorpus-id\tscore"]
     for t in range(num_topics):
+        other_topics = [ot for ot in range(num_topics) if ot != t]
         for q_sub in range(2):
             q_idx = t * 2 + q_sub
             qid = f"q-{q_idx:03d}"
-            # 查询包含该主题的高频关键词，使 BM25 能准确召回对应主题文档
-            q_words = topic_vocab[t][q_sub * 4 : q_sub * 4 + 6] + [rng.choice(filler_vocab)]
+            # 10 个查询词：8 个本主题词 + 2 个跨主题词（20%）与共享填充词，使 BM25 nDCG@10 落在 0.6–0.95 区间
+            own_words = topic_vocab[t][q_sub * 5 : q_sub * 5 + 8]
+            cross_words = [rng.choice(topic_vocab[rng.choice(other_topics)][:12]) for _ in range(2)]
+            q_words = own_words + cross_words + [rng.choice(filler_vocab)]
             queries_lines.append(json.dumps({"_id": qid, "text": " ".join(q_words)}, separators=(",", ":")))
             for d in range(docs_per_topic):
                 doc_id = f"doc-{t * docs_per_topic + d:04d}"

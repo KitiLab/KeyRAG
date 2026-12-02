@@ -1,9 +1,10 @@
-"""Markdown 评测汇总报告生成模块。"""
+"""Markdown 评测汇总报告生成模块（按 mode 与 test_only 分表渲染）。"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 
 def _fmt_bytes(n: int | None) -> str:
@@ -24,8 +25,17 @@ def _fmt_ns(ns: int) -> str:
     return f"{ns / 1_000_000:.2f} ms"
 
 
+def _ready_label(hw: dict[str, Any]) -> str:
+    flags: list[str] = []
+    if not hw.get("bench_ready"):
+        flags.append("NOT READY")
+    if hw.get("source") == "fake":
+        flags.append("FAKE HW")
+    return ", ".join(flags) if flags else "OK"
+
+
 def format_markdown_report(result_dirs: list[Path]) -> str:
-    """读取一个或多个结果目录的 result.json，输出 Markdown 对比表格。"""
+    """按 (mode, test_only) 分组输出独立 Markdown 表格，绝不混排。"""
     headers = [
         "system",
         "dataset",
@@ -37,25 +47,45 @@ def format_markdown_report(result_dirs: list[Path]) -> str:
         "status",
         "ready",
     ]
-    lines = [
-        "| " + " | ".join(headers) + " |",
-        "| " + " | ".join(["---"] * len(headers)) + " |",
-    ]
+    groups: dict[tuple[str, bool], list[list[str]]] = {}
+
     for rdir in result_dirs:
         data = json.loads((rdir / "result.json").read_text(encoding="utf-8"))
-        q = data["metrics"]["quality"]
-        lat = data["metrics"]["latency"]
-        ready_lbl = "OK" if data["hardware"].get("bench_ready") else "NOT READY"
+        mode = str(data["system"]["mode"])
+        test_only = bool(data["system"]["test_only"])
+        metrics = data.get("metrics")
+        if metrics is not None:
+            q = metrics["quality"]
+            lat = metrics["latency"]
+            ndcg10 = f"{q['ndcg@10']:.4f}"
+            rec100 = f"{q['recall@100']:.4f}"
+            p50 = _fmt_ns(int(lat["p50_ns"]))
+            p99 = _fmt_ns(int(lat["p99_ns"]))
+        else:
+            ndcg10 = rec100 = p50 = p99 = "-"
+
         row = [
             str(data["system"]["name"]),
             str(data["dataset"]["name"]),
-            f"{q['ndcg@10']:.4f}",
-            f"{q['recall@100']:.4f}",
-            _fmt_ns(int(lat["p50_ns"])),
-            _fmt_ns(int(lat["p99_ns"])),
+            ndcg10,
+            rec100,
+            p50,
+            p99,
             _fmt_bytes(data["build"].get("index_bytes")),
             str(data["status"]),
-            ready_lbl,
+            _ready_label(data["hardware"]),
         ]
-        lines.append("| " + " | ".join(row) + " |")
-    return "\n".join(lines)
+        groups.setdefault((mode, test_only), []).append(row)
+
+    sections: list[str] = []
+    for (mode, test_only), rows in sorted(groups.items(), key=lambda x: (x[0][1], x[0][0])):
+        title = f"### {mode}" + (" (test_only)" if test_only else "")
+        table = [
+            title,
+            "| " + " | ".join(headers) + " |",
+            "| " + " | ".join(["---"] * len(headers)) + " |",
+        ]
+        for row in rows:
+            table.append("| " + " | ".join(row) + " |")
+        sections.append("\n".join(table))
+    return "\n\n".join(sections)

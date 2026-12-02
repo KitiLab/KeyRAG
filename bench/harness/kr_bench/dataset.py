@@ -1,11 +1,26 @@
-"""数据集加载与完整性（行数、SHA-256）校验模块。"""
+"""数据集加载与严格完整性校验模块（UTF-8、ID 唯一无空白、qrels 引用完整性、SHA-256）。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+
+class DatasetError(ValueError):
+    """数据集格式、引用或校验和错误（应在启动任何适配器前中止）。"""
+
+
+@dataclass(frozen=True)
+class LoadedDataset:
+    manifest: dict[str, Any]
+    corpus_ids: set[str]
+    query_ids: list[str]
+    query_id_set: set[str]
+    qrels: dict[str, dict[str, int]]
+    sha256: dict[str, str]
 
 
 def sha256_file(path: Path) -> str:
@@ -16,42 +31,127 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_and_verify_dataset(dataset_dir: Path) -> dict[str, Any]:
-    """加载 dataset.json 并校验 corpus.jsonl、queries.jsonl 与 qrels.tsv 的计数与 SHA-256。"""
+def _read_utf8_strict(path: Path) -> str:
+    try:
+        return path.read_bytes().decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise DatasetError(f"invalid UTF-8 in {path}: {exc}") from exc
+    except OSError as exc:
+        raise DatasetError(f"cannot read {path}: {exc}") from exc
+
+
+def load_and_verify_dataset(dataset_dir: Path) -> LoadedDataset:
+    """加载并严格校验数据集，所有内容均在启动适配器前读入内存。"""
     manifest_p = dataset_dir / "dataset.json"
     if not manifest_p.is_file():
-        raise FileNotFoundError(f"missing dataset.json in {dataset_dir}")
+        raise DatasetError(f"missing dataset.json in {dataset_dir}")
 
-    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(_read_utf8_strict(manifest_p))
+    except json.JSONDecodeError as exc:
+        raise DatasetError(f"invalid JSON in {manifest_p}: {exc}") from exc
+
     for key in ("name", "version", "docs", "queries", "sha256"):
         if key not in manifest:
-            raise ValueError(f"dataset.json missing required field '{key}'")
+            raise DatasetError(f"dataset.json missing required field '{key}'")
 
     expected_hashes = manifest["sha256"]
+    actual_hashes: dict[str, str] = {}
     for fname in ("corpus.jsonl", "queries.jsonl", "qrels.tsv"):
         fpath = dataset_dir / fname
         if not fpath.is_file():
-            raise FileNotFoundError(f"missing {fname} in {dataset_dir}")
-        actual_hash = sha256_file(fpath)
-        if actual_hash != expected_hashes.get(fname):
-            raise ValueError(
-                f"checksum mismatch for {fpath}: expected {expected_hashes.get(fname)}, got {actual_hash}"
+            raise DatasetError(f"missing {fname} in {dataset_dir}")
+        actual = sha256_file(fpath)
+        if actual != expected_hashes.get(fname):
+            raise DatasetError(
+                f"checksum mismatch for {fpath}: expected {expected_hashes.get(fname)}, got {actual}"
             )
+        actual_hashes[fname] = actual
 
-    with (dataset_dir / "corpus.jsonl").open("r", encoding="utf-8") as f:
-        doc_count = sum(1 for line in f if line.strip())
-    with (dataset_dir / "queries.jsonl").open("r", encoding="utf-8") as f:
-        query_count = sum(1 for line in f if line.strip())
+    corpus_ids: set[str] = set()
+    corpus_text = _read_utf8_strict(dataset_dir / "corpus.jsonl")
+    doc_count = 0
+    for lineno, line in enumerate(corpus_text.splitlines(), 1):
+        if not line.strip():
+            continue
+        doc_count += 1
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise DatasetError(f"corpus.jsonl:{lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(obj, dict) or "_id" not in obj:
+            raise DatasetError(f"corpus.jsonl:{lineno}: missing '_id'")
+        did = obj["_id"]
+        if not isinstance(did, str) or not did or any(c.isspace() for c in did):
+            raise DatasetError(f"corpus.jsonl:{lineno}: invalid doc id {did!r}")
+        if did in corpus_ids:
+            raise DatasetError(f"corpus.jsonl:{lineno}: duplicate doc id {did!r}")
+        corpus_ids.add(did)
+
     if doc_count != manifest["docs"]:
-        raise ValueError(f"docs count mismatch: expected {manifest['docs']}, got {doc_count}")
-    if query_count != manifest["queries"]:
-        raise ValueError(f"queries count mismatch: expected {manifest['queries']}, got {query_count}")
+        raise DatasetError(f"docs count mismatch: expected {manifest['docs']}, got {doc_count}")
 
-    return manifest
+    query_ids: list[str] = []
+    query_id_set: set[str] = set()
+    queries_text = _read_utf8_strict(dataset_dir / "queries.jsonl")
+    for lineno, line in enumerate(queries_text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise DatasetError(f"queries.jsonl:{lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(obj, dict) or "_id" not in obj:
+            raise DatasetError(f"queries.jsonl:{lineno}: missing '_id'")
+        qid = obj["_id"]
+        if not isinstance(qid, str) or not qid or any(c.isspace() for c in qid):
+            raise DatasetError(f"queries.jsonl:{lineno}: invalid query id {qid!r}")
+        if qid in query_id_set:
+            raise DatasetError(f"queries.jsonl:{lineno}: duplicate query id {qid!r}")
+        query_id_set.add(qid)
+        query_ids.append(qid)
+
+    if len(query_ids) != manifest["queries"]:
+        raise DatasetError(f"queries count mismatch: expected {manifest['queries']}, got {len(query_ids)}")
+
+    qrels_text = _read_utf8_strict(dataset_dir / "qrels.tsv")
+    qrels_lines = qrels_text.splitlines()
+    if not qrels_lines:
+        raise DatasetError("qrels.tsv is empty (missing header)")
+    qrels: dict[str, dict[str, int]] = {}
+    for lineno, line in enumerate(qrels_lines[1:], 2):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) != 3:
+            raise DatasetError(f"qrels.tsv:{lineno}: expected 3 tab-separated columns, got {len(parts)}")
+        qid, did, score_s = parts
+        if qid not in query_id_set:
+            raise DatasetError(f"qrels.tsv:{lineno}: query id {qid!r} not in queries.jsonl")
+        if did not in corpus_ids:
+            raise DatasetError(f"qrels.tsv:{lineno}: doc id {did!r} not in corpus.jsonl")
+        try:
+            score = int(score_s)
+        except ValueError as exc:
+            raise DatasetError(f"qrels.tsv:{lineno}: non-integer score {score_s!r}") from exc
+        if score < 0:
+            raise DatasetError(f"qrels.tsv:{lineno}: negative score {score}")
+        if did in qrels.get(qid, {}):
+            raise DatasetError(f"qrels.tsv:{lineno}: duplicate (query, doc) pair ({qid!r}, {did!r})")
+        qrels.setdefault(qid, {})[did] = score
+
+    return LoadedDataset(
+        manifest=manifest,
+        corpus_ids=corpus_ids,
+        query_ids=query_ids,
+        query_id_set=query_id_set,
+        qrels=qrels,
+        sha256=actual_hashes,
+    )
 
 
 def load_qrels(qrels_path: Path) -> dict[str, dict[str, int]]:
-    """读取 BEIR 格式 qrels.tsv，返回 {query_id: {doc_id: int_score}}。"""
+    """读取 BEIR 格式 qrels.tsv（保留供外部工具调用）。"""
     qrels: dict[str, dict[str, int]] = {}
     with qrels_path.open("r", encoding="utf-8") as f:
         header = f.readline()
@@ -64,6 +164,5 @@ def load_qrels(qrels_path: Path) -> dict[str, dict[str, int]]:
             parts = line.split("\t")
             if len(parts) < 3:
                 continue
-            qid, doc_id, score_s = parts[0], parts[1], parts[2]
-            qrels.setdefault(qid, {})[doc_id] = int(score_s)
+            qrels.setdefault(parts[0], {})[parts[1]] = int(parts[2])
     return qrels
