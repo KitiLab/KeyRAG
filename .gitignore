@@ -8,8 +8,12 @@ target/
 
 bench/datasets/*
 !bench/datasets/.gitkeep
+bench/datasets/_downloads/
 bench/results/*
 !bench/results/.gitkeep
+bench/results/logs/
+bench/baselines/.venv/
+bench/baselines/.cache/
 !.gitkeep
 
 # Editor & OS junk
