@@ -403,6 +403,12 @@ for p in py_files:
                 top = node.module.split(".", 1)[0]
                 if top not in allowed_top:
                     bad.append(f"{p}:{node.lineno}: disallowed import from '{node.module}'")
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name) and fn.id in ("__import__", "exec", "eval"):
+                bad.append(f"{p}:{node.lineno}: disallowed dynamic call '{fn.id}()'")
+            elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "importlib" and fn.attr == "import_module":
+                bad.append(f"{p}:{node.lineno}: disallowed dynamic import 'importlib.import_module()'")
 
 if bad:
     for b in bad:

@@ -262,6 +262,28 @@ class TestCheckPolicy(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("FAIL  R8", res.stdout)
 
+    def test_r8_dynamic_imports_and_eval_fail(self) -> None:
+        cases = [
+            "x = __import__('numpy')\n",
+            "import importlib\nx = importlib.import_module('numpy')\n",
+            "exec('import numpy')\n",
+            "eval('1+1')\n",
+        ]
+        for snippet in cases:
+            with self.subTest(snippet=snippet.strip()):
+                repo = self._make_clean_repo()
+                (repo / "bench" / "harness" / "kr_bench").mkdir(parents=True)
+                (repo / "bench" / "harness" / "kr_bench" / "dyn.py").write_text(snippet, encoding="utf-8")
+                subprocess.run(
+                    ["git", "add", "bench/harness/kr_bench/dyn.py"],
+                    cwd=repo,
+                    check=True,
+                    capture_output=True,
+                )
+                res = self._run_policy(repo)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("FAIL  R8", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

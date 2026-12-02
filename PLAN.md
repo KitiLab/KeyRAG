@@ -260,9 +260,11 @@ Each decision gets a record in docs/decisions/ with the question, options, choic
 | --- | --- | --- | --- |
 | D-001 | Encoder strategy in the hot path: tiny distilled encoder, static pooled embeddings, or learned sparse codes | Open | Sets the quality ceiling and decides whether sub-1 ms end to end is achievable |
 | D-002 | Embedding space: one shared multimodal space, or per-modality indexes fused at rerank | Open | Affects Phase 4 design, but the segment format must leave room for both |
-| D-003 | Dependency policy | Proposed | Zero third-party runtime dependencies. Dev and test tooling allowed. Awaiting confirmation |
-| D-004 | Hardware target: CPU architecture and SIMD level for the pinned benchmark machine | Open | Needed before Brief 001 and the kernel specs |
-| D-005 | License and governance of the engine and the benchmark | Open | Matters for the benchmark becoming a standard |
+| D-003 | Dependency policy | Accepted | Zero crates.io dependencies in the engine workspace (see docs/decisions/0001-dependency-policy.md) |
+| D-004 | Hardware target: CPU architecture and SIMD level for the pinned benchmark machine | Resolved | KR-HW-1, x86-64-v3 baseline with scalar fallback |
+| D-005 | License and governance of the engine and the benchmark | Accepted | Apache-2.0 for code, CC BY 4.0 for docs/specs/results (see docs/decisions/0002-license.md) |
+| D-007 | Benchmark harness language | Resolved | Python 3 stdlib core with subprocess adapter protocol (see docs/decisions/0005-bench-harness-language.md) |
+| D-010 | Repository visibility | Accepted | Public repository (see docs/decisions/0003-repo-visibility.md) |
 
 ## 13. Risks
 

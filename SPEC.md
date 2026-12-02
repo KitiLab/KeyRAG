@@ -340,14 +340,14 @@ Conventions:
 | --- | --- | --- |
 | D-001 | Encoder strategy: tiny distilled encoder, static pooled embeddings, or learned sparse codes | Open, settled by Brief 204 |
 | D-002 | One shared multimodal embedding space or per-modality indexes fused at rerank | Open, settled before Brief 406 |
-| D-003 | Dependency policy | Refined: zero crates.io dependencies in the engine workspace. External decoders only as ingest-time tools. Awaiting confirmation |
-| D-004 | Hardware target | Resolved: KR-HW-1 reference, x86-64-v3 baseline with scalar fallback |
-| D-005 | License and governance of engine and benchmark | Open |
+| D-003 | Dependency policy | Accepted: zero crates.io dependencies in the engine workspace (see docs/decisions/0001-dependency-policy.md) |
+| D-004 | Hardware target | Resolved: KR-HW-1, x86-64-v3 baseline with scalar fallback |
+| D-005 | License and governance of engine and benchmark | Accepted: Apache-2.0 code, CC BY 4.0 docs/specs/results (see docs/decisions/0002-license.md) |
 | D-006 | Dense search structure: flat with binary prefilter, IVF, or graph | Open, settled by Brief 106 measurements |
-| D-007 | Benchmark harness language | Proposed: Python for orchestration and third-party baselines, Rust for the KeyRAG adapter and timing-critical measurement |
+| D-007 | Benchmark harness language | Resolved: Python 3 stdlib core with subprocess adapter protocol (see docs/decisions/0005-bench-harness-language.md) |
 | D-008 | Compute for model training and distillation (no GPU on KR-HW-1) | Open. Options: convert and quantize existing open small models, rent GPU time for fine-tuning |
 | D-009 | Official leaderboard hardware profile | Open |
-| D-010 | Repository visibility | Private until the Phase 1 gate, then decide together with D-005 |
+| D-010 | Repository visibility | Accepted: public repository (see docs/decisions/0003-repo-visibility.md) |
 
 ## 11. Risks specific to this spec
 
