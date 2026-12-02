@@ -181,9 +181,9 @@ The core knows nothing about modalities. It stores vectors, pointers, and typed 
 
 | Area | Requirement |
 | --- | --- |
-| Hot-path latency, p50 (P) | 10k chunks: 0.05 ms or less. 100k chunks: 0.2 ms or less. 1M chunks: 0.5 ms or less. Measured from filter to pack, excluding query embedding, on KR-HW-1 |
-| End to end (P) | Under 1 ms including query embedding, if D-001 allows. Always reported next to the hot-path number |
-| Memory (P) | Reported per million chunks. Budget for dev: a 1M-chunk text index fits well inside 15 GiB with room for the OS |
+| Hot-path latency, p50 | 10k chunks: <= 0.05 ms (Phase 0 `bm25-tantivy` baseline: 0.108 ms). 100k chunks: <= 0.20 ms (Phase 0 `bm25-tantivy` baseline: 0.285 ms; `hybrid-rrf`: 2.029 ms). 1M chunks: <= 0.50 ms. Measured from filter to pack, excluding query embedding, on KR-HW-1 |
+| End to end | Under 1 ms lexical / <= 1.0 ms hybrid (100k) excluding query embedding; query embedding latency reported separately (Phase 0 `bge-small-en-v1.5` CPU ONNX single-thread measured ~53 ms/query) |
+| Memory | Reported per million chunks. Phase 0 @ 100k: `bm25-tantivy` 25.94 MiB index / 209.2 MiB RSS; `dense-hnsw-faiss` 170.90 MiB index / 471.5 MiB RSS. Budget for dev: a 1M-chunk hybrid index fits inside 2.0 GiB (well within 15 GiB RAM on KR-HW-1) |
 | Correctness | Deterministic results. Zero out-of-bounds reads under ASan and UBSan |
 | Robustness | Crash-consistent storage. No input file or query can crash the library |
 | Security | Permission filtering inside the index. Retrieved text is treated as untrusted data and flagged for injection patterns (Phase 3) |

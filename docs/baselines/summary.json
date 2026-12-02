@@ -1,0 +1,241 @@
+{
+  "schema": "kr-baseline-summary/1",
+  "hardware_profile": "KR-HW-1",
+  "bench_ready": false,
+  "deviation_note": "Executed with --allow-not-ready (pkg_temp_c=75.0C >= 62.0C); bge-small-en-v1.5 and rerank BEIR runs deferred (1.8 docs/s single-thread CPU ONNX = ~48h).",
+  "runs": [
+    {
+      "run_id": "20261202T093258Z-569695",
+      "system": "bm25-tantivy",
+      "config": {
+        "tokenizer": "en_stem"
+      },
+      "dataset": "scifact",
+      "ndcg_10": 0.6859,
+      "mrr_10": 0.6511,
+      "recall_10": 0.8109,
+      "p50_ms": 0.244,
+      "p95_ms": 0.54,
+      "p99_ms": 0.82,
+      "qps": 3484.88,
+      "build_seconds": 0.63,
+      "peak_rss_mib": 90.03,
+      "index_mib": 2.65,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093300Z-6cb603",
+      "system": "bm25-tantivy",
+      "config": {
+        "tokenizer": "en_stem"
+      },
+      "dataset": "nfcorpus",
+      "ndcg_10": 0.3158,
+      "mrr_10": 0.5208,
+      "recall_10": 0.148,
+      "p50_ms": 0.059,
+      "p95_ms": 0.156,
+      "p99_ms": 0.295,
+      "qps": 12975.17,
+      "build_seconds": 0.474,
+      "peak_rss_mib": 78.65,
+      "index_mib": 1.97,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093302Z-8fb569",
+      "system": "bm25-tantivy",
+      "config": {
+        "tokenizer": "en_stem"
+      },
+      "dataset": "fiqa",
+      "ndcg_10": 0.2383,
+      "mrr_10": 0.2996,
+      "recall_10": 0.2929,
+      "p50_ms": 1.681,
+      "p95_ms": 4.252,
+      "p99_ms": 6.381,
+      "qps": 512.91,
+      "build_seconds": 3.957,
+      "peak_rss_mib": 172.88,
+      "index_mib": 17.36,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093314Z-f21fdb",
+      "system": "bm25-tantivy",
+      "config": {
+        "tokenizer": "en_stem"
+      },
+      "dataset": "synth-10000",
+      "ndcg_10": 0.6568,
+      "mrr_10": 0.913,
+      "recall_10": 0.588,
+      "p50_ms": 0.108,
+      "p95_ms": 0.228,
+      "p99_ms": 0.251,
+      "qps": 7736.42,
+      "build_seconds": 0.421,
+      "peak_rss_mib": 80.43,
+      "index_mib": 3.11,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093317Z-533570",
+      "system": "bm25-tantivy",
+      "config": {
+        "tokenizer": "en_stem"
+      },
+      "dataset": "synth-100000",
+      "ndcg_10": 0.3417,
+      "mrr_10": 0.6551,
+      "recall_10": 0.316,
+      "p50_ms": 0.285,
+      "p95_ms": 1.507,
+      "p99_ms": 1.712,
+      "qps": 1901.85,
+      "build_seconds": 3.682,
+      "peak_rss_mib": 209.19,
+      "index_mib": 25.94,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093334Z-7ebca4",
+      "system": "dense-flat-faiss",
+      "config": {
+        "batch_size": 64,
+        "embedder": "hash384"
+      },
+      "dataset": "synth-10000",
+      "ndcg_10": 0.0015,
+      "mrr_10": 0.0062,
+      "recall_10": 0.0014,
+      "p50_ms": 1.051,
+      "p95_ms": 1.186,
+      "p99_ms": 4.374,
+      "qps": 879.67,
+      "build_seconds": 0.341,
+      "peak_rss_mib": 101.34,
+      "index_mib": 14.65,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093339Z-36b27a",
+      "system": "dense-flat-faiss",
+      "config": {
+        "batch_size": 64,
+        "embedder": "hash384"
+      },
+      "dataset": "synth-100000",
+      "ndcg_10": 0.0,
+      "mrr_10": 0.0,
+      "recall_10": 0.0,
+      "p50_ms": 10.959,
+      "p95_ms": 11.155,
+      "p99_ms": 11.315,
+      "qps": 91.23,
+      "build_seconds": 3.44,
+      "peak_rss_mib": 443.09,
+      "index_mib": 146.48,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093418Z-f1fd71",
+      "system": "dense-hnsw-faiss",
+      "config": {
+        "M": 32,
+        "batch_size": 64,
+        "ef_construction": 200,
+        "ef_search": 64,
+        "embedder": "hash384"
+      },
+      "dataset": "synth-10000",
+      "ndcg_10": 0.0014,
+      "mrr_10": 0.0054,
+      "recall_10": 0.0012,
+      "p50_ms": 0.606,
+      "p95_ms": 0.67,
+      "p99_ms": 0.718,
+      "qps": 1631.52,
+      "build_seconds": 10.982,
+      "peak_rss_mib": 105.03,
+      "index_mib": 17.09,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093432Z-5c1667",
+      "system": "dense-hnsw-faiss",
+      "config": {
+        "M": 32,
+        "batch_size": 64,
+        "ef_construction": 200,
+        "ef_search": 64,
+        "embedder": "hash384"
+      },
+      "dataset": "synth-100000",
+      "ndcg_10": 0.0,
+      "mrr_10": 0.0,
+      "recall_10": 0.0,
+      "p50_ms": 0.845,
+      "p95_ms": 0.996,
+      "p99_ms": 1.068,
+      "qps": 1165.14,
+      "build_seconds": 228.136,
+      "peak_rss_mib": 471.54,
+      "index_mib": 170.9,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093825Z-92d078",
+      "system": "hybrid-rrf",
+      "config": {
+        "M": 32,
+        "batch_size": 64,
+        "candidate_k": 100,
+        "ef_construction": 200,
+        "ef_search": 64,
+        "embedder": "hash384",
+        "rrf_k": 60,
+        "tokenizer": "en_stem"
+      },
+      "dataset": "synth-10000",
+      "ndcg_10": 0.3567,
+      "mrr_10": 0.5718,
+      "recall_10": 0.3394,
+      "p50_ms": 1.205,
+      "p95_ms": 1.348,
+      "p99_ms": 1.41,
+      "qps": 818.08,
+      "build_seconds": 11.521,
+      "peak_rss_mib": 121.68,
+      "index_mib": 20.2,
+      "rank_stable": true
+    },
+    {
+      "run_id": "20261202T093842Z-649f46",
+      "system": "hybrid-rrf",
+      "config": {
+        "M": 32,
+        "batch_size": 64,
+        "candidate_k": 100,
+        "ef_construction": 200,
+        "ef_search": 64,
+        "embedder": "hash384",
+        "rrf_k": 60,
+        "tokenizer": "en_stem"
+      },
+      "dataset": "synth-100000",
+      "ndcg_10": 0.1929,
+      "mrr_10": 0.4071,
+      "recall_10": 0.1872,
+      "p50_ms": 2.029,
+      "p95_ms": 3.375,
+      "p99_ms": 3.646,
+      "qps": 442.7,
+      "build_seconds": 235.419,
+      "peak_rss_mib": 495.38,
+      "index_mib": 196.84,
+      "rank_stable": true
+    }
+  ]
+}
