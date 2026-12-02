@@ -1,0 +1,23 @@
+{
+  "name": "hybrid-rrf",
+  "command": ["../.venv/bin/python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": false,
+  "description": "Hybrid BM25 (Tantivy) + Dense HNSW (FAISS) with Reciprocal Rank Fusion (k=60)",
+  "default_config": {
+    "embedder": "bge-small-en-v1.5",
+    "tokenizer": "en_stem",
+    "rrf_k": 60,
+    "candidate_k": 100,
+    "M": 32,
+    "ef_construction": 200,
+    "ef_search": 64,
+    "batch_size": 64
+  },
+  "env": {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "TOKENIZERS_PARALLELISM": "false"
+  }
+}

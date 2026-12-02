@@ -289,6 +289,41 @@ class TestCheckPolicy(unittest.TestCase):
                 self.assertEqual(res.returncode, 1)
                 self.assertIn("FAIL  R8", res.stdout)
 
+    def test_r9_hashed_lockfile_passes(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "bench" / "baselines").mkdir(parents=True)
+        h = "a" * 64
+        (repo / "bench" / "baselines" / "requirements.lock").write_text(
+            f"# comment\nnumpy==2.5.5 \\\n    --hash=sha256:{h}\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            ["git", "add", "bench/baselines/requirements.lock"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("PASS  R9", res.stdout)
+
+    def test_r9_unhashed_lockfile_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "bench" / "baselines").mkdir(parents=True)
+        (repo / "bench" / "baselines" / "requirements.lock").write_text(
+            "numpy==2.5.5\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            ["git", "add", "bench/baselines/requirements.lock"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R9", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

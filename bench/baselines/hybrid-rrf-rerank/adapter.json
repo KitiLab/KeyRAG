@@ -1,0 +1,25 @@
+{
+  "name": "hybrid-rrf-rerank",
+  "command": ["../.venv/bin/python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": false,
+  "description": "Hybrid RRF (Tantivy BM25 + FAISS HNSW) + ONNX cross-encoder reranking (ms-marco-MiniLM-L-6-v2)",
+  "default_config": {
+    "embedder": "bge-small-en-v1.5",
+    "reranker": "Xenova/ms-marco-MiniLM-L-6-v2",
+    "tokenizer": "en_stem",
+    "rrf_k": 60,
+    "candidate_k": 100,
+    "rerank_k": 50,
+    "M": 32,
+    "ef_construction": 200,
+    "ef_search": 64,
+    "batch_size": 64
+  },
+  "env": {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "TOKENIZERS_PARALLELISM": "false"
+  }
+}

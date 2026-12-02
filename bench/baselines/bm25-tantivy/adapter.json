@@ -1,0 +1,13 @@
+{
+  "name": "bm25-tantivy",
+  "command": ["../.venv/bin/python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": false,
+  "description": "Tantivy 0.27.0 BM25 full-text index baseline (en_stem tokenizer)",
+  "default_config": {"tokenizer": "en_stem"},
+  "env": {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1"
+  }
+}

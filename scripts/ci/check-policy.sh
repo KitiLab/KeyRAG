@@ -424,6 +424,67 @@ else
     report_fail "R8" "third-party import found in bench/harness/kr_bench"
 fi
 
+# R9: bench/ 下所有受跟踪的 requirements*.lock 必须为每条依赖提供 --hash=sha256:
+if python3 - <<'PY'
+import re
+import subprocess
+import sys
+
+tracked = subprocess.check_output(["git", "ls-files", "bench"], text=True).splitlines()
+lockfiles = sorted(
+    p for p in tracked
+    if p.split("/")[-1].startswith("requirements") and p.endswith(".lock")
+)
+bad = []
+
+for lf in lockfiles:
+    try:
+        raw_lines = open(lf, "r", encoding="utf-8").read().splitlines()
+    except OSError as exc:
+        bad.append(f"{lf}: read error: {exc}")
+        continue
+
+    entries = []
+    buf = []
+    start_lineno = None
+    for idx, raw in enumerate(raw_lines, start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            if buf and not buf[-1].endswith("\\"):
+                entries.append((start_lineno, " ".join(buf)))
+                buf = []
+                start_lineno = None
+            continue
+        if start_lineno is None:
+            start_lineno = idx
+        cont = line.endswith("\\")
+        part = line[:-1].strip() if cont else line
+        # 保留条目内每部分，去掉末尾反斜杠后合并判断
+        buf.append(part)
+        if not cont:
+            entries.append((start_lineno, " ".join(buf)))
+            buf = []
+            start_lineno = None
+    if buf:
+        entries.append((start_lineno, " ".join(buf)))
+
+    for lineno, entry in entries:
+        if "--hash=sha256:" not in entry:
+            bad.append(f"{lf}:{lineno}: requirement missing --hash=sha256: ({entry[:60]})")
+        elif not re.search(r"--hash=sha256:[0-9a-f]{64}\b", entry):
+            bad.append(f"{lf}:{lineno}: invalid sha256 hash format")
+
+if bad:
+    for b in bad:
+        print(f"  violation: {b}", file=sys.stderr)
+    sys.exit(1)
+PY
+then
+    report_pass "R9" "all bench requirements*.lock entries pinned with sha256 hashes"
+else
+    report_fail "R9" "unhashed requirement in bench requirements*.lock"
+fi
+
 if (( FAILED != 0 )); then
     exit 1
 fi

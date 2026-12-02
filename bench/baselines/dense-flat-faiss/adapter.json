@@ -1,0 +1,14 @@
+{
+  "name": "dense-flat-faiss",
+  "command": ["../.venv/bin/python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": false,
+  "description": "Exact dense retrieval via FAISS IndexFlatIP + BAAI/bge-small-en-v1.5 (or hash384)",
+  "default_config": {"embedder": "bge-small-en-v1.5", "batch_size": 64},
+  "env": {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "TOKENIZERS_PARALLELISM": "false"
+  }
+}
