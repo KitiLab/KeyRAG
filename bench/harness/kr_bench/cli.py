@@ -1,0 +1,103 @@
+"""kr_bench 命令行接口。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from kr_bench.registry import discover_datasets, discover_systems, find_repo_root
+from kr_bench.report import format_markdown_report
+from kr_bench.result import validate_result
+from kr_bench.runner import run_benchmark
+from kr_bench.toy_dataset import ensure_toy_dataset
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="kr_bench", description="KeyRAG-Bench harness CLI")
+    sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    sub.add_parser("list-systems", help="List registered systems under bench/baselines/")
+    sub.add_parser("list-datasets", help="List registered datasets under bench/datasets/")
+
+    p_run = sub.add_parser("run", help="Run a system against a dataset")
+    p_run.add_argument("--system", required=True)
+    p_run.add_argument("--dataset", required=True)
+    p_run.add_argument("--config", default=None, help="JSON object overriding adapter default_config")
+    p_run.add_argument("--k", type=int, default=100)
+    p_run.add_argument("--warmup", type=int, default=1)
+    p_run.add_argument("--passes", type=int, default=3)
+    p_run.add_argument("--seed", type=int, default=1234)
+    p_run.add_argument("--cpus", default=None, help="CPU list for taskset pinning")
+    p_run.add_argument("--allow-not-ready", action="store_true")
+
+    p_val = sub.add_parser("validate", help="Validate a result directory")
+    p_val.add_argument("result_dir", type=Path)
+
+    p_rep = sub.add_parser("report", help="Render Markdown table from result directories")
+    p_rep.add_argument("result_dirs", nargs="+", type=Path)
+
+    args = parser.parse_args(argv)
+    root = find_repo_root()
+
+    if args.subcmd == "list-systems":
+        systems = discover_systems(root)
+        for name, meta in systems.items():
+            print(f"{name}\t{meta['mode']}\ttest_only={meta['test_only']}\t{meta['description']}")
+        return 0
+
+    if args.subcmd == "list-datasets":
+        ensure_toy_dataset(root / "bench" / "datasets" / "toy")
+        datasets = discover_datasets(root)
+        for name, meta in datasets.items():
+            print(f"{name}\tv{meta.get('version', '1')}\tdocs={meta.get('docs')}\tqueries={meta.get('queries')}")
+        return 0
+
+    if args.subcmd == "run":
+        cfg_override = json.loads(args.config) if args.config else None
+        try:
+            run_dir, result = run_benchmark(
+                args.system,
+                args.dataset,
+                config_override=cfg_override,
+                k=args.k,
+                warmup_passes=args.warmup,
+                timed_passes=args.passes,
+                seed=args.seed,
+                cpus=args.cpus,
+                allow_not_ready=args.allow_not_ready,
+                repo_root=root,
+            )
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(f"run_dir={run_dir}")
+        print(
+            f"status={result['status']} ndcg@10={result['metrics']['quality']['ndcg@10']:.4f} "
+            f"p50_ns={result['metrics']['latency']['p50_ns']}"
+        )
+        if result["status"] != "ok":
+            print(f"error={result['error']}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.subcmd == "validate":
+        res_file = args.result_dir / "result.json"
+        if not res_file.is_file():
+            print(f"ERROR: missing {res_file}", file=sys.stderr)
+            return 1
+        try:
+            data = json.loads(res_file.read_text(encoding="utf-8"))
+            validate_result(data)
+        except Exception as exc:
+            print(f"INVALID: {exc}", file=sys.stderr)
+            return 1
+        print(f"VALID: {res_file}")
+        return 0
+
+    if args.subcmd == "report":
+        print(format_markdown_report(args.result_dirs))
+        return 0
+
+    return 2

@@ -1,0 +1,8 @@
+{
+  "name": "dummy-bm25",
+  "command": ["python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": true,
+  "description": "Pure-Python BM25 (k1=1.2, b=0.75, lowercase word tokenization)",
+  "default_config": {"k1": 1.2, "b": 0.75}
+}

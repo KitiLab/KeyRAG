@@ -1,0 +1,8 @@
+{
+  "name": "dummy-oracle",
+  "command": ["python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": true,
+  "description": "Oracle upper-bound test adapter (reads qrels)",
+  "default_config": {}
+}

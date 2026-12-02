@@ -1,0 +1,8 @@
+{
+  "name": "dummy-random",
+  "command": ["python3", "adapter.py"],
+  "mode": "in_process",
+  "test_only": true,
+  "description": "Seeded random ranking baseline (lower-bound sanity check)",
+  "default_config": {"seed": 1234}
+}
