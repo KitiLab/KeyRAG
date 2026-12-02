@@ -246,6 +246,22 @@ class TestCheckPolicy(unittest.TestCase):
                 self.assertEqual(res.returncode, 1)
                 self.assertIn("FAIL  R7", res.stdout)
 
+    def test_r8_third_party_import_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / "bench" / "harness" / "kr_bench").mkdir(parents=True)
+        (repo / "bench" / "harness" / "kr_bench" / "bad.py").write_text(
+            "import numpy as np\n", encoding="utf-8"
+        )
+        subprocess.run(
+            ["git", "add", "bench/harness/kr_bench/bad.py"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R8", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,7 @@ Required GitHub approving reviews on `main` is set to `0` because the repository
 | `rust` | Enforces formatting, strict lints, unit tests, and release build with locked deps using `rust-toolchain.toml`. | `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo build --workspace --release --locked` |
 | `c` | Compiles C benchmarks with `gcc` and `clang` (`-Werror`), runs selftests, and requires ASan + UBSan (`KR_REQUIRE_SANITIZERS=1`). | `make -C kernels/bench both && ./target/kr-bench/membw-gcc --selftest && ./target/kr-bench/membw-clang --selftest && KR_REQUIRE_SANITIZERS=1 make -C kernels/bench sanitize` |
 | `miri` | Runs workspace tests under the pinned `nightly` + `miri` toolchain in `.github/nightly-version`. | `cargo +"nightly-$(cat .github/nightly-version)" miri test --workspace` |
-| `policy` | Runs repo policy checks (`R1`–`R7`), ABI header check, action SHA pin verification, Python unit tests, and `shellcheck`. | `bash scripts/ci/check-policy.sh && bash scripts/ci/check-abi.sh && bash scripts/ci/verify-action-pins.sh && python3 -m unittest discover -s scripts/tests && find scripts -name '*.sh' -exec shellcheck -S warning {} +` |
+| `policy` | Runs repo policy checks (`R1`–`R8`), ABI header check, action SHA pin verification, Python & harness unit tests, and `shellcheck`. | `bash scripts/ci/check-policy.sh && bash scripts/ci/check-abi.sh && bash scripts/ci/verify-action-pins.sh && python3 -m unittest discover -s scripts/tests && python3 -m unittest discover -s bench/harness/tests -t bench/harness && find scripts -name '*.sh' -exec shellcheck -S warning {} +` |
 | `ci-ok` | Required branch-protection status check; fails unless `rust`, `c`, `miri`, and `policy` all succeed. | — |
 
 ## ABI Check (`scripts/ci/check-abi.sh`)
@@ -38,3 +38,4 @@ Enforces SPEC Section 5.11 (`KR-A03`) once `crates/kr-capi/include/keyrag.h` is 
 - **R5 (Secret scan):** No tracked file may match GitHub token prefixes, AWS access key prefixes, or PEM private key headers.
 - **R6 (Governance files):** `LICENSE`, `NOTICE`, `README.md`, `AGENTS.md`, `PLAN.md`, `SPEC.md`, and `docs/decisions/0001-dependency-policy.md` must exist.
 - **R7 (Workflow hygiene):** Every `uses:` in `.github/workflows/*.yml` must pin a 40-hex commit SHA with a trailing version comment; top-level `permissions` must be `contents: read`; job-level `permissions` may only grant `read` or `none` (no scalar `permissions:` or `write`); and `pull_request_target`, `workflow_run`, `self-hosted`, and `secrets.` are banned.
+- **R8 (Harness stdlib-only):** Every tracked `.py` file under `bench/harness/kr_bench` may import only Python standard-library modules (`sys.stdlib_module_names`) or `kr_bench` itself.

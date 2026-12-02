@@ -374,6 +374,47 @@ else
     report_fail "R7" "workflow hygiene violation"
 fi
 
+# R8: bench/harness/kr_bench 下所有 .py 文件仅允许导入 Python 标准库或 kr_bench 自身
+if python3 - <<'PY'
+import ast
+import subprocess
+import sys
+
+tracked = subprocess.check_output(["git", "ls-files", "bench/harness/kr_bench"], text=True).splitlines()
+py_files = sorted(p for p in tracked if p.endswith(".py"))
+allowed_top = set(sys.stdlib_module_names) | {"kr_bench", "__future__"}
+bad = []
+
+for p in py_files:
+    try:
+        src = open(p, "r", encoding="utf-8").read()
+        tree = ast.parse(src, filename=p)
+    except Exception as exc:
+        bad.append(f"{p}: parse error: {exc}")
+        continue
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".", 1)[0]
+                if top not in allowed_top:
+                    bad.append(f"{p}:{node.lineno}: disallowed import '{alias.name}'")
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                top = node.module.split(".", 1)[0]
+                if top not in allowed_top:
+                    bad.append(f"{p}:{node.lineno}: disallowed import from '{node.module}'")
+
+if bad:
+    for b in bad:
+        print(f"  violation: {b}", file=sys.stderr)
+    sys.exit(1)
+PY
+then
+    report_pass "R8" "bench/harness/kr_bench imports only stdlib or kr_bench"
+else
+    report_fail "R8" "third-party import found in bench/harness/kr_bench"
+fi
+
 if (( FAILED != 0 )); then
     exit 1
 fi

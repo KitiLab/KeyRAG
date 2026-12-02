@@ -101,6 +101,8 @@ jobs:
         run: bash scripts/ci/verify-action-pins.sh
       - name: Run Python unit tests
         run: python3 -m unittest discover -s scripts/tests
+      - name: Run harness unit tests
+        run: python3 -m unittest discover -s bench/harness/tests -t bench/harness
       - name: Lint shell scripts
         run: find scripts -name '*.sh' -exec shellcheck -S warning {} +
 
