@@ -265,9 +265,14 @@ class TestCheckPolicy(unittest.TestCase):
     def test_r8_dynamic_imports_and_eval_fail(self) -> None:
         cases = [
             "x = __import__('numpy')\n",
+            "x = __import__\nx('numpy')\n",
             "import importlib\nx = importlib.import_module('numpy')\n",
+            "from importlib import import_module\nx = import_module('numpy')\n",
+            "import builtins\n",
             "exec('import numpy')\n",
             "eval('1+1')\n",
+            "compile('1+1', '<x>', 'eval')\n",
+            "getattr(object(), '__import__')\n",
         ]
         for snippet in cases:
             with self.subTest(snippet=snippet.strip()):

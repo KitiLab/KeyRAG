@@ -102,6 +102,25 @@ def main() -> int:
                 for idx in range(0, len(mem_hog), 4096):
                     mem_hog[idx] = 1
                 time.sleep(0.25)
+            if mode == "setsid_inherit_stdout":
+                p = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(60)"],
+                    start_new_session=True,
+                )
+                pid_f = os.environ.get("FAKE_CHILD_PID_FILE")
+                if pid_f:
+                    Path(pid_f).write_text(str(p.pid), encoding="utf-8")
+            if mode == "setsid_no_stdout":
+                p = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(60)"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                pid_f = os.environ.get("FAKE_CHILD_PID_FILE")
+                if pid_f:
+                    Path(pid_f).write_text(str(p.pid), encoding="utf-8")
 
             _resp({"ok": True, "id": req_id, "seconds": 0.001, "index_bytes": 1})
 

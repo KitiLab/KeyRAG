@@ -43,7 +43,7 @@ def _valid_result() -> dict:
             "turbo_enabled": False,
             "governor": "performance",
         },
-        "build": {"seconds": 0.01, "index_bytes": 100, "adapter_vmhwm_kib": 1024, "peak_rss_kib": 2048},
+        "build": {"seconds": 0.01, "index_bytes": 100, "adapter_vmhwm_kib": 1024, "peak_rss_kib": 2048, "sampler_interval_ms": 100},
         "metrics": {
             "quality": {
                 "ndcg@10": 0.9,

@@ -116,8 +116,8 @@ def load_and_verify_dataset(dataset_dir: Path) -> LoadedDataset:
 
     qrels_text = _read_utf8_strict(dataset_dir / "qrels.tsv")
     qrels_lines = qrels_text.splitlines()
-    if not qrels_lines:
-        raise DatasetError("qrels.tsv is empty (missing header)")
+    if not qrels_lines or qrels_lines[0] != "query-id\tcorpus-id\tscore":
+        raise DatasetError("qrels.tsv: first line must be 'query-id\\tcorpus-id\\tscore'")
     qrels: dict[str, dict[str, int]] = {}
     for lineno, line in enumerate(qrels_lines[1:], 2):
         if not line.strip():

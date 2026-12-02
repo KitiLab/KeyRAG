@@ -121,7 +121,9 @@ def validate_result(data: dict[str, Any]) -> None:
         raise ValueError("system.adapter_sha256 must be 64-hex")
 
     d = data["dataset"]
-    if not isinstance(d, dict) or "verified_after_run" not in d or not isinstance(d["verified_after_run"], bool):
+    if not isinstance(d, dict) or not isinstance(d.get("name"), str) or not d["name"]:
+        raise ValueError("dataset.name must be a non-empty string")
+    if "verified_after_run" not in d or not isinstance(d["verified_after_run"], bool):
         raise ValueError("dataset missing bool verified_after_run")
     if not isinstance(d.get("sha256"), dict):
         raise ValueError("dataset.sha256 must be object")
@@ -146,9 +148,14 @@ def validate_result(data: dict[str, Any]) -> None:
     b = data["build"]
     if not isinstance(b, dict):
         raise ValueError("build must be object")
-    for k in ("seconds", "index_bytes", "adapter_vmhwm_kib", "peak_rss_kib"):
+    for k in ("seconds", "index_bytes", "adapter_vmhwm_kib", "peak_rss_kib", "sampler_interval_ms"):
         if k not in b:
             raise ValueError(f"build missing '{k}'")
+    if b["seconds"] is not None and (not _is_num(b["seconds"]) or b["seconds"] < 0):
+        raise ValueError("build.seconds must be non-negative number or null")
+    for ik in ("index_bytes", "adapter_vmhwm_kib", "peak_rss_kib", "sampler_interval_ms"):
+        if b[ik] is not None and (not _is_int(b[ik]) or b[ik] < 0):
+            raise ValueError(f"build.{ik} must be non-negative int or null")
 
     m = data["metrics"]
     if data["status"] == "error":

@@ -1,0 +1,8 @@
+{
+  "name": "example-shell",
+  "command": ["bash", "adapter.sh"],
+  "mode": "in_process",
+  "test_only": true,
+  "description": "Minimal bash/awk conformance adapter implementing kr-adapter/1",
+  "default_config": {}
+}

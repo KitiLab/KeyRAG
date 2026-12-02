@@ -1,10 +1,12 @@
-"""Markdown 评测汇总报告生成模块（按 mode 与 test_only 分表渲染）。"""
+"""Markdown 评测汇总报告生成模块（按 mode 与 test_only 分表渲染，校验失败行不崩溃）。"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any
+
+from kr_bench.result import validate_result
 
 
 def _fmt_bytes(n: int | None) -> str:
@@ -35,7 +37,7 @@ def _ready_label(hw: dict[str, Any]) -> str:
 
 
 def format_markdown_report(result_dirs: list[Path]) -> str:
-    """按 (mode, test_only) 分组输出独立 Markdown 表格，绝不混排。"""
+    """按 (mode, test_only) 分组输出独立 Markdown 表格，绝不混排；无效结果标为 INVALID。"""
     headers = [
         "system",
         "dataset",
@@ -48,9 +50,17 @@ def format_markdown_report(result_dirs: list[Path]) -> str:
         "ready",
     ]
     groups: dict[tuple[str, bool], list[list[str]]] = {}
+    invalid_rows: list[list[str]] = []
 
     for rdir in result_dirs:
-        data = json.loads((rdir / "result.json").read_text(encoding="utf-8"))
+        res_file = rdir / "result.json"
+        try:
+            data = json.loads(res_file.read_text(encoding="utf-8"))
+            validate_result(data)
+        except Exception as exc:
+            invalid_rows.append([rdir.name, "-", "-", "-", "-", "-", "-", f"INVALID ({exc})", "-"])
+            continue
+
         mode = str(data["system"]["mode"])
         test_only = bool(data["system"]["test_only"])
         metrics = data.get("metrics")
@@ -88,4 +98,15 @@ def format_markdown_report(result_dirs: list[Path]) -> str:
         for row in rows:
             table.append("| " + " | ".join(row) + " |")
         sections.append("\n".join(table))
+
+    if invalid_rows:
+        table = [
+            "### invalid",
+            "| " + " | ".join(headers) + " |",
+            "| " + " | ".join(["---"] * len(headers)) + " |",
+        ]
+        for row in invalid_rows:
+            table.append("| " + " | ".join(row) + " |")
+        sections.append("\n".join(table))
+
     return "\n\n".join(sections)

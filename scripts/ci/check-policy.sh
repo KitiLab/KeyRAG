@@ -396,19 +396,22 @@ for p in py_files:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split(".", 1)[0]
-                if top not in allowed_top:
+                if top in ("importlib", "builtins") or top not in allowed_top:
                     bad.append(f"{p}:{node.lineno}: disallowed import '{alias.name}'")
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
                 top = node.module.split(".", 1)[0]
-                if top not in allowed_top:
+                if top in ("importlib", "builtins") or top not in allowed_top:
                     bad.append(f"{p}:{node.lineno}: disallowed import from '{node.module}'")
+        elif isinstance(node, ast.Name):
+            if node.id in ("__import__", "exec", "eval", "compile"):
+                bad.append(f"{p}:{node.lineno}: disallowed dynamic name '{node.id}'")
         elif isinstance(node, ast.Call):
             fn = node.func
-            if isinstance(fn, ast.Name) and fn.id in ("__import__", "exec", "eval"):
-                bad.append(f"{p}:{node.lineno}: disallowed dynamic call '{fn.id}()'")
-            elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id == "importlib" and fn.attr == "import_module":
-                bad.append(f"{p}:{node.lineno}: disallowed dynamic import 'importlib.import_module()'")
+            if isinstance(fn, ast.Name) and fn.id in ("getattr", "setattr", "globals", "vars"):
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and "__import__" in arg.value:
+                        bad.append(f"{p}:{node.lineno}: disallowed dynamic import lookup via '{fn.id}()'")
 
 if bad:
     for b in bad:

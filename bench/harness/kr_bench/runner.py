@@ -1,11 +1,11 @@
-"""基准运行编排器：严格预检、只读数据集暂存、关联 ID 协议、20ms 进程树 RSS 采样与进程组清理。"""
+"""基准运行编排器：严格预检、只读拷贝暂存、selector 超时读取、后代树清理与 100ms RSS 采样。"""
 
 from __future__ import annotations
 
 import datetime
 import json
 import os
-import queue
+import selectors
 import secrets
 import shutil
 import signal
@@ -37,6 +37,8 @@ DEFAULT_TIMEOUTS = {
     "query_batch": 3600.0,
     "shutdown": 10.0,
 }
+
+SAMPLER_INTERVAL_MS = 100
 
 
 class PreflightError(RuntimeError):
@@ -74,12 +76,11 @@ def _read_vmhwm_kib(pid: int) -> int | None:
     return None
 
 
-def _pids_in_pgrp(pgid: int) -> list[int]:
-    """扫描 /proc，返回属于指定进程组且非僵尸状态的 PID 列表。"""
-    pids: list[int] = []
-    proc_root = Path("/proc")
+def _scan_proc_table() -> dict[int, tuple[int, int, str]]:
+    """读取 /proc 进程表，返回 {pid: (ppid, pgrp, state)}。"""
+    table: dict[int, tuple[int, int, str]] = {}
     try:
-        for entry in proc_root.iterdir():
+        for entry in Path("/proc").iterdir():
             if not entry.name.isdigit():
                 continue
             try:
@@ -91,21 +92,51 @@ def _pids_in_pgrp(pgid: int) -> list[int]:
                 if len(after) < 3:
                     continue
                 state = after[0]
+                ppid = int(after[1])
                 pgrp = int(after[2])
-                if pgrp == pgid and state != "Z":
-                    pids.append(int(entry.name))
+                table[int(entry.name)] = (ppid, pgrp, state)
             except Exception:
                 continue
     except Exception:
         pass
-    return pids
+    return table
 
 
-def _sum_pgrp_rss_kib(pgid: int) -> int | None:
-    pids = _pids_in_pgrp(pgid)
+def _collect_tree_pids(root_pid: int, pgid: int, known_pids: set[int] | None = None) -> set[int]:
+    """收集 root_pid、其全部 ppid 后代以及同进程组内的活跃 PID（排除僵尸 Z）。"""
+    table = _scan_proc_table()
+    children_map: dict[int, list[int]] = {}
+    for pid, (ppid, _pgrp, _state) in table.items():
+        children_map.setdefault(ppid, []).append(pid)
+
+    result: set[int] = set()
+    queue = [root_pid]
+    for pid, (_ppid, pgrp, state) in table.items():
+        if pgrp == pgid and state != "Z":
+            queue.append(pid)
+    if known_pids:
+        for pid in known_pids:
+            if pid in table and table[pid][2] != "Z":
+                queue.append(pid)
+
+    while queue:
+        cur = queue.pop()
+        if cur in result:
+            continue
+        info = table.get(cur)
+        if info is not None and info[2] != "Z":
+            result.add(cur)
+            for ch in children_map.get(cur, ()):
+                if ch not in result:
+                    queue.append(ch)
+    return result
+
+
+def _sum_pids_rss_kib(pids: set[int]) -> int | None:
     if not pids:
         return None
     total = 0
+    found = False
     for pid in pids:
         try:
             for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace").splitlines():
@@ -113,68 +144,91 @@ def _sum_pgrp_rss_kib(pgid: int) -> int | None:
                     parts = line.split()
                     if len(parts) >= 2:
                         total += int(parts[1])
+                        found = True
                     break
         except Exception:
             continue
-    return total
+    return total if found else None
 
 
-class _ProcessTreeRssSampler:
-    """在 build 与 query_batch 阶段每 20ms 采样一次进程树 RSS 总和。"""
+class _DescendantRssSampler:
+    """在 build 与 query_batch 阶段每 100ms 采样一次适配器及其全部后代进程的 RSS 总和。"""
 
-    def __init__(self, pgid: int, interval_s: float = 0.02) -> None:
-        self.pgid = pgid
+    def __init__(self, root_pid: int, interval_s: float = SAMPLER_INTERVAL_MS / 1000.0) -> None:
+        self.root_pid = root_pid
         self.interval_s = interval_s
         self.peak_kib: int | None = None
+        self.seen_pids: set[int] = {root_pid}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> None:
         self._thread.start()
 
+    def _sample_once(self) -> None:
+        pids = _collect_tree_pids(self.root_pid, self.root_pid, self.seen_pids)
+        self.seen_pids.update(pids)
+        rss = _sum_pids_rss_kib(pids)
+        if rss is not None and (self.peak_kib is None or rss > self.peak_kib):
+            self.peak_kib = rss
+
     def _run(self) -> None:
         while not self._stop.is_set():
-            rss = _sum_pgrp_rss_kib(self.pgid)
-            if rss is not None and (self.peak_kib is None or rss > self.peak_kib):
-                self.peak_kib = rss
+            self._sample_once()
             self._stop.wait(self.interval_s)
 
     def stop(self) -> int | None:
         self._stop.set()
         self._thread.join(timeout=2)
-        rss = _sum_pgrp_rss_kib(self.pgid)
-        if rss is not None and (self.peak_kib is None or rss > self.peak_kib):
-            self.peak_kib = rss
+        self._sample_once()
         return self.peak_kib
 
 
-def _terminate_process_group(proc: subprocess.Popen[str]) -> bool:
-    """向进程组发送 SIGTERM，最多等待 5 秒后发送 SIGKILL；返回是否确认无存活进程。"""
-    pgid = proc.pid
-    if _pids_in_pgrp(pgid):
+def _terminate_tree(root_pid: int, proc: subprocess.Popen[bytes], extra_pids: set[int] | None = None) -> tuple[bool, bool]:
+    """终止适配器进程组及全部后代（SIGTERM -> 5s -> SIGKILL），返回 (clean, had_survivors_before_kill)。"""
+    pids = _collect_tree_pids(root_pid, root_pid, extra_pids)
+    had_other_alive = any(p != root_pid for p in pids)
+
+    if pids:
         try:
-            os.killpg(pgid, signal.SIGTERM)
+            os.killpg(root_pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            if proc.poll() is not None and not _pids_in_pgrp(pgid):
-                return True
+            alive = _collect_tree_pids(root_pid, root_pid, pids)
+            if proc.poll() is not None and not alive:
+                return True, had_other_alive
             time.sleep(0.05)
+
+        alive = _collect_tree_pids(root_pid, root_pid, pids)
         try:
-            os.killpg(pgid, signal.SIGKILL)
+            os.killpg(root_pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        for pid in alive:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         time.sleep(0.1)
+
     try:
-        proc.wait(timeout=3)
+        proc.wait(timeout=2)
     except Exception:
         pass
-    return len(_pids_in_pgrp(pgid)) == 0
+    remaining = _collect_tree_pids(root_pid, root_pid, (extra_pids or set()) | pids)
+    return len(remaining) == 0, had_other_alive
 
 
 class _SubprocessAdapterClient:
-    """封装子进程适配器通信、请求 ID 关联校验与单命令超时控制。"""
+    """使用 selectors 非阻塞读取子进程 stdout，避免 setsid 子进程继承管道导致 EOF 阻塞。"""
 
     def __init__(self, argv: list[str], cwd: Path, log_path: Path, env: dict[str, str] | None = None) -> None:
         self.log_file = log_path.open("w", encoding="utf-8")
@@ -188,39 +242,55 @@ class _SubprocessAdapterClient:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.log_file,
-            text=True,
-            bufsize=1,
+            bufsize=0,
             start_new_session=True,
         )
-        self.next_id = 1
-        self._line_q: queue.Queue[str | None] = queue.Queue()
-        self._reader = threading.Thread(target=self._read_stdout_loop, daemon=True)
-        self._reader.start()
-
-    def _read_stdout_loop(self) -> None:
         assert self.proc.stdout is not None
-        try:
-            for line in self.proc.stdout:
-                self._line_q.put(line)
-        finally:
-            self._line_q.put(None)
+        self._fd = self.proc.stdout.fileno()
+        os.set_blocking(self._fd, False)
+        self._sel = selectors.DefaultSelector()
+        self._sel.register(self._fd, selectors.EVENT_READ)
+        self._buf = bytearray()
+        self.next_id = 1
+        self.tracked_pids: set[int] = {self.proc.pid}
+
+    def _read_line_with_deadline(self, timeout_s: float) -> bytes | None:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            nl_idx = self._buf.find(b"\n")
+            if nl_idx != -1:
+                line = bytes(self._buf[: nl_idx + 1])
+                del self._buf[: nl_idx + 1]
+                return line
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError()
+            events = self._sel.select(timeout=rem)
+            if not events:
+                raise TimeoutError()
+            chunk = os.read(self._fd, 65536)
+            if not chunk:
+                if self._buf:
+                    rem_line = bytes(self._buf)
+                    self._buf.clear()
+                    return rem_line
+                return None
+            self._buf.extend(chunk)
 
     def _check_no_extra_stdout(self, prev_cmd: str) -> None:
-        time.sleep(0.005)
-        if not self._line_q.empty():
-            extra = self._line_q.get_nowait()
-            if extra is not None:
-                raise AdapterProtocolError(
-                    f"unexpected extra stdout line after '{prev_cmd}': {extra.strip()!r}"
-                )
+        if self._buf.strip():
+            extra = bytes(self._buf).decode("utf-8", errors="replace").strip()
+            raise AdapterProtocolError(f"unexpected extra stdout line after '{prev_cmd}': {extra!r}")
+        events = self._sel.select(timeout=0.005)
+        if events:
+            chunk = os.read(self._fd, 65536)
+            if chunk:
+                extra = chunk.decode("utf-8", errors="replace").strip()
+                if extra:
+                    raise AdapterProtocolError(f"unexpected extra stdout line after '{prev_cmd}': {extra!r}")
 
     def call(self, cmd_name: str, body: dict[str, Any], timeout_s: float) -> dict[str, Any]:
-        if not self._line_q.empty():
-            extra = self._line_q.get_nowait()
-            if extra is not None:
-                raise AdapterProtocolError(
-                    f"unexpected extra stdout line before '{cmd_name}': {extra.strip()!r}"
-                )
+        self._check_no_extra_stdout(f"before {cmd_name}")
         if self.proc.poll() is not None:
             raise AdapterProtocolError(
                 f"adapter exited unexpectedly with code {self.proc.returncode} before '{cmd_name}'"
@@ -228,37 +298,31 @@ class _SubprocessAdapterClient:
 
         req_id = self.next_id
         self.next_id += 1
-        payload = {"id": req_id, "cmd": cmd_name, **body}
+        payload = (json.dumps({"id": req_id, "cmd": cmd_name, **body}, separators=(",", ":")) + "\n").encode("utf-8")
 
         assert self.proc.stdin is not None
         try:
-            self.proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+            self.proc.stdin.write(payload)
             self.proc.stdin.flush()
         except OSError as exc:
             raise AdapterProtocolError(f"failed writing '{cmd_name}' to adapter stdin: {exc}") from exc
 
         try:
-            raw = self._line_q.get(timeout=timeout_s)
-        except queue.Empty as exc:
-            _terminate_process_group(self.proc)
-            raise AdapterProtocolError(
-                f"timeout after {timeout_s}s during '{cmd_name}'"
-            ) from exc
+            raw_bytes = self._read_line_with_deadline(timeout_s)
+        except TimeoutError as exc:
+            self.close()
+            raise AdapterProtocolError(f"timeout after {timeout_s}s during '{cmd_name}'") from exc
 
-        if raw is None:
+        if raw_bytes is None:
             rc = self.proc.wait(timeout=3)
-            raise AdapterProtocolError(
-                f"adapter closed stdout (exit code {rc}) during '{cmd_name}'"
-            )
+            raise AdapterProtocolError(f"adapter closed stdout (exit code {rc}) during '{cmd_name}'")
 
-        line = raw.strip()
+        line = raw_bytes.decode("utf-8", errors="strict").strip()
         try:
             resp = json.loads(line)
         except json.JSONDecodeError as exc:
-            _terminate_process_group(self.proc)
-            raise AdapterProtocolError(
-                f"non-JSON stdout during '{cmd_name}': {line!r}"
-            ) from exc
+            self.close()
+            raise AdapterProtocolError(f"non-JSON stdout during '{cmd_name}': {line!r}") from exc
 
         if not isinstance(resp, dict):
             raise AdapterProtocolError(f"non-object response during '{cmd_name}': {line!r}")
@@ -270,28 +334,27 @@ class _SubprocessAdapterClient:
             err = resp.get("error", "unknown adapter error")
             raise AdapterProtocolError(f"adapter error during '{cmd_name}': {err} (line: {line!r})")
 
+        self.tracked_pids.update(_collect_tree_pids(self.proc.pid, self.proc.pid, self.tracked_pids))
         self._check_no_extra_stdout(cmd_name)
         return resp
 
-    def close(self) -> bool:
-        clean = True
+    def close(self) -> tuple[bool, bool]:
         try:
-            clean = _terminate_process_group(self.proc)
-        finally:
-            for stream in (self.proc.stdin, self.proc.stdout, self.log_file):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except Exception:
-                        pass
-        return clean
+            self._sel.close()
+        except Exception:
+            pass
+        for stream in (self.proc.stdin, self.proc.stdout, self.log_file):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+        return _terminate_tree(self.proc.pid, self.proc, self.tracked_pids)
 
 
-def _stage_readonly_file(src: Path, dst: Path) -> None:
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
+def _stage_readonly_copy(src: Path, dst: Path) -> None:
+    """使用独立文件拷贝暂存（绝不硬链接），并仅对副本设置 0444 只读权限。"""
+    shutil.copyfile(src, dst)
     os.chmod(dst, 0o444)
 
 
@@ -316,6 +379,38 @@ def _validate_hello_resp(resp: dict[str, Any], sys_meta: dict[str, Any]) -> None
             raise AdapterProtocolError("service mode hello missing non-empty 'endpoint'")
 
 
+def _validate_cmd_fields(resp: dict[str, Any], cmd: str) -> None:
+    if cmd == "load_corpus":
+        sec = resp.get("seconds")
+        if not isinstance(sec, (int, float)) or isinstance(sec, bool) or sec < 0:
+            raise AdapterProtocolError(f"load_corpus invalid 'seconds': {sec!r}")
+    elif cmd == "build":
+        sec = resp.get("seconds")
+        if not isinstance(sec, (int, float)) or isinstance(sec, bool) or sec < 0:
+            raise AdapterProtocolError(f"build invalid 'seconds': {sec!r}")
+        ib = resp.get("index_bytes")
+        if ib is not None and (not isinstance(ib, int) or isinstance(ib, bool) or ib < 0):
+            raise AdapterProtocolError(f"build invalid 'index_bytes': {ib!r}")
+
+
+def _pin_harness_outside_cpus(cpus_str: str) -> None:
+    try:
+        allowed = set(os.sched_getaffinity(0))
+        adapter_cpus: set[int] = set()
+        for part in cpus_str.split(","):
+            part = part.strip()
+            if "-" in part:
+                a, _, b = part.partition("-")
+                adapter_cpus.update(range(int(a), int(b) + 1))
+            elif part:
+                adapter_cpus.add(int(part))
+        other = sorted(allowed - adapter_cpus)
+        if other:
+            os.sched_setaffinity(0, {other[0]})
+    except Exception:
+        pass
+
+
 def run_benchmark(
     system_name: str,
     dataset_name: str,
@@ -331,11 +426,10 @@ def run_benchmark(
     timeouts: dict[str, float] | None = None,
     repo_root: Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
-    """执行预检、数据暂存与完整评测，预检失败抛出 PreflightError 且不创建运行目录。"""
+    """执行预检、只读拷贝暂存与完整评测，预检失败抛出 PreflightError 且不创建运行目录。"""
     root = repo_root or find_repo_root()
     t_cfg = {**DEFAULT_TIMEOUTS, **(timeouts or {})}
 
-    # --- 严格预检（不创建运行目录） ---
     if k < 1:
         raise PreflightError(f"precondition failed: k must be >= 1, got {k}")
     if timed_passes < 1:
@@ -350,6 +444,12 @@ def run_benchmark(
     if system_name not in systems:
         raise PreflightError(f"Unknown system '{system_name}'. Available: {sorted(systems.keys())}")
     sys_meta = systems[system_name]
+
+    # F5: 拒绝来自 default_config 或 --config 的 ground_truth* 键
+    for cfg_src, cfg_dict in (("default_config", sys_meta.get("default_config") or {}), ("--config", config_override or {})):
+        for key in cfg_dict:
+            if key == "ground_truth_path" or str(key).startswith("ground_truth"):
+                raise PreflightError(f"forbidden config key '{key}' in {cfg_src}; only the harness may inject ground_truth_path")
 
     if dataset_name == "toy":
         ensure_toy_dataset(root / "bench" / "datasets" / "toy", seed=seed)
@@ -374,20 +474,24 @@ def run_benchmark(
     finally:
         tmp_hw_path.unlink(missing_ok=True)
 
-    # --- 预检全部通过，创建运行目录与只读暂存区 ---
+    if cpus:
+        _pin_harness_outside_cpus(cpus)
+
     started_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     run_id = f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}"
     run_dir = (root / "bench" / "results" / run_id).resolve()
     data_dir = run_dir / "data"
     scratch_dir = run_dir / "scratch"
+    out_dir = run_dir / "out"
     data_dir.mkdir(parents=True, exist_ok=True)
     scratch_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "hw-manifest.json").write_bytes(tmp_hw_bytes)
 
     staged_corpus = data_dir / "corpus.jsonl"
     staged_queries = data_dir / "queries.jsonl"
-    _stage_readonly_file(ds_dir / "corpus.jsonl", staged_corpus)
-    _stage_readonly_file(ds_dir / "queries.jsonl", staged_queries)
+    _stage_readonly_copy(ds_dir / "corpus.jsonl", staged_corpus)
+    _stage_readonly_copy(ds_dir / "queries.jsonl", staged_queries)
 
     merged_config = dict(sys_meta.get("default_config") or {})
     if config_override:
@@ -399,7 +503,7 @@ def run_benchmark(
         gt_dir = run_dir / ".ground_truth"
         gt_dir.mkdir(parents=True, exist_ok=True)
         private_gt_path = gt_dir / "qrels.tsv"
-        _stage_readonly_file(ds_dir / "qrels.tsv", private_gt_path)
+        _stage_readonly_copy(ds_dir / "qrels.tsv", private_gt_path)
 
     result: dict[str, Any] = {
         "schema": "kr-result/1",
@@ -441,13 +545,14 @@ def run_benchmark(
             "index_bytes": None,
             "adapter_vmhwm_kib": None,
             "peak_rss_kib": None,
+            "sampler_interval_ms": SAMPLER_INTERVAL_MS,
         },
         "metrics": None,
         "files": {},
     }
 
     client: _SubprocessAdapterClient | None = None
-    sampler: _ProcessTreeRssSampler | None = None
+    sampler: _DescendantRssSampler | None = None
     try:
         sys_dir = Path(sys_meta["_dir"])
         cmd_argv = list(sys_meta["command"])
@@ -467,12 +572,13 @@ def run_benchmark(
         result["system"]["notes"] = hello_resp["notes"]
 
         load_resp = client.call("load_corpus", {"path": str(staged_corpus.resolve())}, t_cfg["load_corpus"])
+        _validate_cmd_fields(load_resp, "load_corpus")
         if load_resp.get("docs") != len(loaded_ds.corpus_ids) or isinstance(load_resp.get("docs"), bool):
             raise AdapterProtocolError(
                 f"load_corpus docs mismatch: expected {len(loaded_ds.corpus_ids)}, got {load_resp.get('docs')!r}"
             )
 
-        sampler = _ProcessTreeRssSampler(client.proc.pid, interval_s=0.02)
+        sampler = _DescendantRssSampler(client.proc.pid)
         sampler.start()
 
         build_cfg = dict(merged_config)
@@ -483,6 +589,7 @@ def run_benchmark(
             {"seed": seed, "scratch_dir": str(scratch_dir.resolve()), "config": build_cfg},
             t_cfg["build"],
         )
+        _validate_cmd_fields(build_resp, "build")
         result["build"]["seconds"] = build_resp.get("seconds")
         result["build"]["index_bytes"] = build_resp.get("index_bytes")
 
@@ -493,7 +600,7 @@ def run_benchmark(
                 "k": k,
                 "warmup_passes": warmup_passes,
                 "timed_passes": timed_passes,
-                "out_dir": str(run_dir.resolve()),
+                "out_dir": str(out_dir.resolve()),
             },
             t_cfg["query_batch"],
         )
@@ -509,10 +616,17 @@ def run_benchmark(
             raise AdapterProtocolError(f"query_batch rank_stable must be bool, got {qb_resp.get('rank_stable')!r}")
 
         result["build"]["peak_rss_kib"] = sampler.stop()
+        client.tracked_pids.update(sampler.seen_pids)
         sampler = None
         result["build"]["adapter_vmhwm_kib"] = _read_vmhwm_kib(client.proc.pid)
 
         client.call("shutdown", {}, t_cfg["shutdown"])
+        # 关闭 stdin 后使用带 10s 超时的 wait，不阻塞等待被 setsid 子进程继承的 stdout
+        try:
+            if client.proc.stdin is not None:
+                client.proc.stdin.close()
+        except Exception:
+            pass
         try:
             rc = client.proc.wait(timeout=10)
         except subprocess.TimeoutExpired as exc:
@@ -520,28 +634,22 @@ def run_benchmark(
         if rc != 0:
             raise AdapterProtocolError(f"adapter exited with non-zero code {rc} after shutdown")
 
-        if not client.close():
-            raise AdapterProtocolError("adapter left surviving process in process group")
+        clean, had_escaped = client.close()
         client = None
+        if not clean or had_escaped:
+            raise AdapterProtocolError("adapter left processes running")
 
-        # 运行后重验暂存文件与原始数据集文件的 SHA-256
-        post_ok = (
-            sha256_file(staged_corpus) == loaded_ds.sha256["corpus.jsonl"]
-            and sha256_file(staged_queries) == loaded_ds.sha256["queries.jsonl"]
-            and sha256_file(ds_dir / "corpus.jsonl") == loaded_ds.sha256["corpus.jsonl"]
-            and sha256_file(ds_dir / "queries.jsonl") == loaded_ds.sha256["queries.jsonl"]
-            and sha256_file(ds_dir / "qrels.tsv") == loaded_ds.sha256["qrels.tsv"]
-        )
-        result["dataset"]["verified_after_run"] = post_ok
-        if not post_ok:
-            raise AdapterProtocolError("dataset modified during run")
+        out_trec = out_dir / "run.trec"
+        out_lat = out_dir / "latencies.u64le"
+        if not out_trec.is_file():
+            raise AdapterProtocolError("adapter did not write run.trec")
+        if not out_lat.is_file():
+            raise AdapterProtocolError("adapter did not write latencies.u64le")
 
         trec_path = run_dir / "run.trec"
         lat_path = run_dir / "latencies.u64le"
-        if not trec_path.is_file():
-            raise AdapterProtocolError("adapter did not write run.trec")
-        if not lat_path.is_file():
-            raise AdapterProtocolError("adapter did not write latencies.u64le")
+        os.replace(out_trec, trec_path)
+        os.replace(out_lat, lat_path)
 
         latencies = read_latencies_u64le(lat_path)
         expected_lat_count = len(loaded_ds.query_ids) * timed_passes
@@ -568,17 +676,40 @@ def run_benchmark(
         result["status"] = "error"
         result["error"] = str(exc)
         result["metrics"] = None
+        # 失败时清理部分输出文件
+        for p in (out_dir / "run.trec", out_dir / "latencies.u64le", run_dir / "run.trec", run_dir / "latencies.u64le"):
+            p.unlink(missing_ok=True)
     finally:
         if sampler is not None:
             peak = sampler.stop()
+            if client is not None:
+                client.tracked_pids.update(sampler.seen_pids)
             if result["build"]["peak_rss_kib"] is None:
                 result["build"]["peak_rss_kib"] = peak
         if client is not None:
-            survived_clean = client.close()
-            if not survived_clean and result["status"] == "ok":
+            clean, had_escaped = client.close()
+            if (not clean or had_escaped) and result["status"] == "ok":
                 result["status"] = "error"
-                result["error"] = "adapter left surviving process in process group"
+                result["error"] = "adapter left processes running"
                 result["metrics"] = None
+
+        # F7: 无论成功或失败路径，均重验数据集 SHA-256
+        try:
+            post_ok = (
+                sha256_file(staged_corpus) == loaded_ds.sha256["corpus.jsonl"]
+                and sha256_file(staged_queries) == loaded_ds.sha256["queries.jsonl"]
+                and sha256_file(ds_dir / "corpus.jsonl") == loaded_ds.sha256["corpus.jsonl"]
+                and sha256_file(ds_dir / "queries.jsonl") == loaded_ds.sha256["queries.jsonl"]
+                and sha256_file(ds_dir / "qrels.tsv") == loaded_ds.sha256["qrels.tsv"]
+            )
+        except OSError:
+            post_ok = False
+        result["dataset"]["verified_after_run"] = post_ok
+        if not post_ok and result["status"] == "ok":
+            result["status"] = "error"
+            result["error"] = "dataset modified during run"
+            result["metrics"] = None
+
         result["finished_utc"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         result["files"] = collect_run_files(run_dir)
         write_result_atomic(run_dir, result)
