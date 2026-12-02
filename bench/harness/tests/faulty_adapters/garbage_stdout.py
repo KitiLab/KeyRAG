@@ -6,7 +6,8 @@ import sys
 for line in sys.stdin:
     req = json.loads(line)
     cmd = req.get("cmd")
+    rid = req.get("id")
     if cmd == "hello":
-        print(json.dumps({"ok": True, "name": "faulty-garbage", "version": "0.1", "mode": "in_process", "test_only": True}), flush=True)
+        print(json.dumps({"ok": True, "id": rid, "protocol": "kr-adapter/1", "name": "faulty-garbage", "version": "0.1", "mode": "in_process", "test_only": True, "language": "Python", "notes": ""}), flush=True)
     elif cmd == "load_corpus":
         print("NOT_VALID_JSON_ON_STDOUT", flush=True)

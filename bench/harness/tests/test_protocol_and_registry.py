@@ -79,7 +79,7 @@ class TestProtocolAndRegistry(unittest.TestCase):
     def test_faulty_adapters_return_error_result_and_exit_1(self) -> None:
         cases = [
             ("faulty-crash", "crash_build.py", "exit code 42"),
-            ("faulty-hang", "hang_build.py", "timed out"),
+            ("faulty-hang", "hang_build.py", "timeout"),
             ("faulty-garbage", "garbage_stdout.py", "non-JSON"),
         ]
         harness_dir = str(Path(__file__).resolve().parents[1])
@@ -87,6 +87,7 @@ class TestProtocolAndRegistry(unittest.TestCase):
             with self.subTest(adapter=name):
                 tmp_repo = self._make_temp_repo_with_faulty_adapter(name, script)
                 env = os.environ.copy()
+                env["KR_BENCH_TESTING"] = "1"
                 env["KR_BENCH_FAKE_MANIFEST"] = str(self._fake_manifest)
                 env["PYTHONPATH"] = harness_dir
 
