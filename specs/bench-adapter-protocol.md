@@ -2,15 +2,19 @@
 
 Status: Accepted (Phase 0 Brief 004 / 004b).
 
-## Trust Model
+## Trust Model & Filesystem Boundary
 
-Adapters are **trusted local code** executed inside the developer or CI environment. The harness protects against **accidents, protocol drift, silent data corruption, and sloppy implementations** (bad JSON, extra stdout lines, wrong ranks, stale processes, accidental dataset writes), **not** against a deliberately malicious adapter attempting OS-level sandbox escapes.
+Adapters are **trusted local code** executed inside the developer or CI environment. The harness protects against **accidents, protocol drift, silent data corruption, and sloppy implementations** (bad JSON, extra stdout lines, wrong ranks, stale processes, accidental dataset writes), **not** against a deliberately malicious adapter.
 
-## 1. Response Correlation
+- **Filesystem trust boundary:** The harness does **not** sandbox adapters; an adapter can read any file the OS user can, including `bench/datasets/*/qrels.tsv`. Adapters MUST NOT read `bench/datasets/` directly. Results from systems that read ground truth are invalid by convention, and only `test_only: true` + `needs_ground_truth: true` adapters (such as `dummy-oracle`) are allowed to receive `ground_truth_path`.
+
+## 1. Response Correlation & Command Sequence
 
 - Every control message sent on `stdin` is a single-line UTF-8 JSON object carrying an integer `"id"` starting at `1` and increasing by `1` for each command.
+- **Command sequence:** The harness sends **exactly** `hello`, `load_corpus`, `build`, `query_batch`, `shutdown` — each once, in that exact order.
 - Every response on `stdout` MUST be a single-line UTF-8 JSON object echoing the exact same `"id"` integer.
 - Exactly **one** response line is permitted per command. Missing `"id"`, mismatched `"id"`, extra lines, or non-JSON lines on `stdout` are fatal protocol errors.
+- An `{"ok": false, "id": N, "error": "..."}` response ends the run immediately with `status: "error"`; the harness then sends `SIGTERM` to the adapter and its descendants.
 - Any diagnostic or logging output from the adapter MUST go to `stderr`, which the harness captures to `adapter.log`.
 - Unknown fields in requests or responses are ignored unless otherwise specified. Adapters MUST NOT read `stdin` outside the protocol loop.
 
@@ -44,9 +48,10 @@ Any missing field, wrong type, or `name`/`mode` mismatch against `adapter.json` 
 
 - The harness spawns the adapter in its own session and process group (`start_new_session=True`).
 - Adapters MUST NOT create processes outside that process group (no `setsid`, no daemonizing).
-- On `shutdown`, timeout, or error, the harness sends `SIGTERM` to the process group, waits up to `5` seconds, and then sends `SIGKILL` to the process group.
-- After every run, the harness verifies that no process belonging to the adapter's process group survives; any surviving process turns the run into `status: "error"`.
+- On `shutdown`, timeout, or error, the harness collects **all** descendants of the adapter via the `/proc` `ppid` chain (as well as the process group), sends `SIGTERM`, waits up to `5` seconds, and then sends `SIGKILL`.
+- After every run, the harness verifies that no descendant or process-group member survives; any surviving process turns the run into `status: "error"` (`"adapter left processes running"`).
 - A non-zero exit code after `shutdown`, or failing to exit within `10` seconds of the `shutdown` response, is an error.
+- Pipe reads use a selector with a deadline (`select`/`selectors`) rather than blocking until pipe EOF, and the harness closes its pipe ends after killing the process tree.
 
 ## 5. Timeouts
 
@@ -63,18 +68,18 @@ Any missing field, wrong type, or `name`/`mode` mismatch against `adapter.json` 
 
 - The harness always sends **absolute paths** to the adapter.
 - Request: `{"id": N, "cmd": "load_corpus", "path": "<abs/staged/corpus.jsonl>"}`
-- Response: `{"ok": true, "id": N, "docs": <int>, "seconds": <number>}`
+- Required response fields: `ok` (`true`), `id` (`N`), `docs` (integer), `seconds` (finite number `>= 0`).
 - `docs` MUST equal the exact number of documents in `corpus.jsonl`; mismatch is an error.
 
 ## 7. `build` Command
 
 - Request: `{"id": N, "cmd": "build", "seed": <int>, "scratch_dir": "<abs writable dir>", "config": {...}}`
 - The adapter may write persistent index files **only** under `scratch_dir`.
-- Response: `{"ok": true, "id": N, "seconds": <number>, "index_bytes": <int|null>}`
+- Required response fields: `ok` (`true`), `id` (`N`), `seconds` (finite number `>= 0`), `index_bytes` (`int >= 0` or `null`).
 - `index_bytes` is the total bytes of persistent index files written under `scratch_dir`, or the adapter's own estimate of its in-memory index size if it writes none, or `null` if unknown; the adapter states which in `notes`.
 - The objective memory metric is `peak_rss_kib`, measured externally by the harness.
 
-## 8. `query_batch` Preconditions
+## 8. `query_batch` Preconditions & `shutdown`
 
 Before sending `query_batch`, the harness validates:
 - `k >= 1`
@@ -94,7 +99,11 @@ Request:
   "out_dir": "<abs/run_dir>"
 }
 ```
-Response: `{"ok": true, "id": N, "queries": <int>, "passes": <int>, "rank_stable": <bool>}`. `queries` must match `queries.jsonl` count and `passes` must match `timed_passes`.
+Required response fields: `ok` (`true`), `id` (`N`), `queries` (int matching `queries.jsonl` count), `passes` (int matching `timed_passes`), `rank_stable` (bool).
+
+`shutdown`:
+- Request: `{"id": N, "cmd": "shutdown"}`
+- Required response fields: `ok` (`true`), `id` (`N`). Then the adapter exits `0`.
 
 ## 9. Timing Boundary
 
@@ -120,25 +129,30 @@ Every violation of the rules below is a fatal protocol error:
 
 ## 11. `rank_stable` Definition
 
-`rank_stable` is `true` if and only if, for **every** query, the ordered list of `docid`s is identical across **every** timed pass (scores may differ in trailing digits).
+`rank_stable` is `true` if and only if, for **every** query, the ordered list of `docid`s is identical across **every** timed pass (scores may differ in trailing digits). `rank_stable` is reported by the adapter and is **not** verified by the harness.
 
-## 12. Output Files Synchronization
+## 12. Output Files Synchronization & Lifecycle
 
+- The harness creates an empty `out_dir` (or clean output location) before sending `query_batch`, and removes partial `run.trec` / `latencies.u64le` outputs on failure.
 - Both `run.trec` and `latencies.u64le` MUST be completely written and flushed **before** the `query_batch` JSON response is written to `stdout`.
 - `latencies.u64le` MUST be exact length `timed_passes * N_queries * 8` bytes (little-endian `uint64` nanoseconds, ordered pass-by-pass then query file order). Any other byte length or any `0` value is a protocol error.
 
-## 13. Dataset Constraints & Staging
+## 13. Dataset Record Schemas, Constraints & Staging
+
+Record schemas (UTF-8, LF line endings, one JSON object per non-empty line, any valid JSON whitespace permitted; blank lines ignored):
+- `corpus.jsonl`: `{"_id": "<str>", "title": "<str, may be empty>", "text": "<str>"}`
+- `queries.jsonl`: `{"_id": "<str>", "text": "<str>"}`
 
 Validated by the harness **before** any adapter process is spawned (violation = dataset error, exit code `2`, no adapter started):
 - `corpus.jsonl` and `queries.jsonl` IDs (`_id`) must be unique within each file and contain no whitespace.
 - All dataset files (`corpus.jsonl`, `queries.jsonl`, `qrels.tsv`, `dataset.json`) must be valid UTF-8.
-- `qrels.tsv` must have a header line and `3` tab-separated columns (`query-id`, `corpus-id`, `score`) with integer `score >= 0`.
+- `qrels.tsv` first line MUST be **exact** literal `"query-id\tcorpus-id\tscore"`; blank lines are ignored; all remaining lines must have `3` tab-separated columns with integer `score >= 0`. Anything else is a dataset error (`exit 2`).
 - Every `qrels.tsv` `query-id` MUST exist in `queries.jsonl`.
 - Every `qrels.tsv` `corpus-id` MUST exist in `corpus.jsonl`.
 - No duplicate `(query-id, corpus-id)` pair in `qrels.tsv`.
 - SHA-256 digests and `docs`/`queries` counts must match `dataset.json`.
-- **Per-run staging:** Before launching the adapter, the harness stages `bench/results/<run_id>/data/` containing **only** `corpus.jsonl` and `queries.jsonl` (hard-linked when on the same filesystem, otherwise copied), with permissions `0444` (read-only). `qrels.tsv` is never staged and never passed to normal adapters. Only when `adapter.json` has `needs_ground_truth: true` and `test_only: true` does the harness pass `"ground_truth_path"` (a private copy of `qrels.tsv`) in `build.config` and record `system.ground_truth_exposed: true`.
-- After `shutdown`, the harness re-verifies the SHA-256 of both the staged files and the original dataset files; any change produces `status: "error"` (`"dataset modified during run"`).
+- **Per-run staging:** Before launching the adapter, the harness copies (`shutil.copyfile`, never hard links) `corpus.jsonl` and `queries.jsonl` into `bench/results/<run_id>/data/` and applies `chmod 0444` to the copies only. `qrels.tsv` is never staged and never passed to normal adapters. Only when `adapter.json` has `needs_ground_truth: true` and `test_only: true` does the harness pass `"ground_truth_path"` (a private copy under `.ground_truth/`) in `build.config` and record `system.ground_truth_exposed: true`.
+- After `shutdown` (and on error paths in `finally`), the harness re-verifies the SHA-256 of both the staged files and the original dataset files; any change produces `status: "error"` (`"dataset modified during run"`).
 
 ## 14. Scoring Set
 

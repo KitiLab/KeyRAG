@@ -6,9 +6,11 @@ Status: Accepted (Phase 0 Brief 004 / 004b).
 
 Each run creates `bench/results/<run_id>/`, where `<run_id>` is `<UTC timestamp>-<6-hex>` (e.g. `20261202T061500Z-a1b2c3`), containing:
 - `result.json` — canonical run summary (`kr-result/1`)
-- `data/corpus.jsonl`, `data/queries.jsonl` — read-only (`0444`) staged dataset inputs (no `qrels.tsv`)
+- `data/corpus.jsonl`, `data/queries.jsonl` — read-only (`0444`) staged copies of dataset inputs (no `qrels.tsv`)
+- `.ground_truth/qrels.tsv` — private read-only copy created **only** when `needs_ground_truth: true` and `test_only: true`
 - `scratch/` — writable directory passed to `build.scratch_dir`
-- `run.trec` — final timed pass rankings
+- `out/` — empty directory passed as `query_batch.out_dir` (partial `run.trec` / `latencies.u64le` removed on failure)
+- `run.trec` — final timed pass rankings (moved/kept at run root on success)
 - `latencies.u64le` — raw per-query nanosecond latencies (`timed_passes * queries` uint64 LE)
 - `adapter.log` — captured `stderr` of the adapter subprocess
 - `hw-manifest.json` — hardware manifest (`kr-hw-manifest/1`)
@@ -51,7 +53,8 @@ Each run creates `bench/results/<run_id>/`, where `<run_id>` is `<UTC timestamp>
 | `build.seconds` | float | Yes | Build duration or `null` |
 | `build.index_bytes` | int | Yes | Index size or `null` |
 | `build.adapter_vmhwm_kib` | int | Yes | Adapter `/proc/<pid>/status` `VmHWM` or `null` |
-| `build.peak_rss_kib` | int | Yes | Max summed RSS (KiB) of adapter process tree sampled every `20 ms` during `build` and `query_batch`, or `null` |
+| `build.peak_rss_kib` | int | Yes | Max summed RSS (KiB) of adapter's whole descendant tree sampled every `100 ms` during `build` and `query_batch`, or `null` |
+| `build.sampler_interval_ms` | int | Yes | RSS sampler interval in ms (`100`) or `null` |
 | `metrics` | object | Yes | `null` when `status == "error"`; object when `status == "ok"` |
 | `metrics.quality.ndcg@10` | float | No | Macro average nDCG@10 |
 | `metrics.quality.ndcg@100` | float | No | Macro average nDCG@100 |
@@ -64,7 +67,7 @@ Each run creates `bench/results/<run_id>/`, where `<run_id>` is `<UTC timestamp>
 | `metrics.quality.queries_without_results` | int | No | Scored queries with 0 lines in `run.trec` |
 | `metrics.latency` | object | No | Pooled over all `timed_passes * N_queries` samples (`n`, `min_ns`, `mean_ns`, `stdev_ns`, `p50_ns`, `p95_ns`, `p99_ns`, `max_ns`) |
 | `metrics.rank_stable` | bool | No | From `query_batch` |
-| `files` | object | No | Map of `{filename: {"sha256": 64-hex, "bytes": int}}` |
+| `files` | object | No | Map of `{filename: {"sha256": 64-hex, "bytes": int}}`; always present (possibly partial) on error results |
 
 ## 3. Metric Definitions
 
