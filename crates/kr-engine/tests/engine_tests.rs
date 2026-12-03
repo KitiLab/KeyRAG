@@ -224,9 +224,9 @@ fn brute_force_query(docs: &[SynthDoc], spec: &QuerySpec<'_>, dim: usize) -> Vec
 
 #[test]
 fn test_engine_differential_500_random_indexes() {
-    let n_iters = if cfg!(miri) { 5 } else { 500 };
+    let n_iters = if cfg!(miri) { 3 } else { 500 };
     let mut rng = Xr64(0xDEAD_BEEF_1122_3344);
-    let dim = 64usize;
+    let dim = if cfg!(miri) { 16usize } else { 64usize };
 
     for it in 0..n_iters {
         let n = if it == 0 {
@@ -293,10 +293,10 @@ fn test_engine_differential_500_random_indexes() {
 
 #[test]
 fn test_permission_suite_100k_queries() {
-    let n_queries = if cfg!(miri) { 500 } else { 100_000 };
+    let n_queries = if cfg!(miri) { 10 } else { 100_000 };
     let mut rng = Xr64(0x9876_5432_10FE_DCBA);
-    let dim = 64usize;
-    let docs = gen_docs(&mut rng, 128, dim);
+    let dim = if cfg!(miri) { 16usize } else { 64usize };
+    let docs = gen_docs(&mut rng, if cfg!(miri) { 24 } else { 128 }, dim);
     let seg = build_segment_from_docs(&docs, dim);
     let engine = Engine::new(vec![seg], false).unwrap();
     let mut scratch = QueryScratch::for_engine(&engine);
@@ -345,14 +345,14 @@ fn test_permission_suite_100k_queries() {
 #[test]
 fn test_multi_segment_equivalence_and_edge_cases() {
     let mut rng = Xr64(0xAAAA_BBBB_CCCC_DDDD);
-    let dim = 64usize;
-    let docs = gen_docs(&mut rng, 100, dim);
+    let dim = if cfg!(miri) { 16usize } else { 64usize };
+    let docs = gen_docs(&mut rng, if cfg!(miri) { 25 } else { 100 }, dim);
 
     let single = build_segment_from_docs(&docs, dim);
     let eng1 = Engine::new(vec![single], true).unwrap();
 
     let mut segs5 = Vec::new();
-    for chunk in docs.chunks(20) {
+    for chunk in docs.chunks(if cfg!(miri) { 5 } else { 20 }) {
         segs5.push(build_segment_from_docs(chunk, dim));
     }
     let eng5 = Engine::new(segs5, true).unwrap();
