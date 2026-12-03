@@ -1,38 +1,12 @@
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kr_engine::{Engine, Filter, QueryError, QueryHit, QueryScratch, QuerySpec, SearchMode};
 use kr_format::{ChunkInput, ColumnValue, Segment, SegmentBuilder};
 use kr_index::lexical::LexicalBuilder;
 
 #[cfg(not(miri))]
-struct CountingAlloc;
-
-#[cfg(not(miri))]
-thread_local! {
-    static COUNTING_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-#[cfg(not(miri))]
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(not(miri))]
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let count_it = COUNTING_THREAD.try_with(|c| c.get()).unwrap_or(false);
-        if count_it {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[cfg(not(miri))]
 #[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
+static GLOBAL: kr_kernels::CountingAlloc = kr_kernels::CountingAlloc;
 
 struct Xr64(u64);
 impl Xr64 {
@@ -438,13 +412,13 @@ fn test_zero_heap_allocations_on_query_hot_path() {
     // Warmup (also initializes TLS before counting)
     let _ = engine.query(&spec, &mut scratch, &mut out).unwrap();
 
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    COUNTING_THREAD.with(|c| c.set(true));
+    kr_kernels::CountingAlloc::reset();
+    kr_kernels::CountingAlloc::set_counting_thread(true);
     for _ in 0..100 {
         let _ = engine.query(&spec, &mut scratch, &mut out).unwrap();
     }
-    COUNTING_THREAD.with(|c| c.set(false));
-    let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
+    kr_kernels::CountingAlloc::set_counting_thread(false);
+    let allocs = kr_kernels::CountingAlloc::count();
     assert_eq!(
         allocs, 0,
         "expected 0 heap allocations on hot query path, got {allocs}"

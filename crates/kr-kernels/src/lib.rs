@@ -642,6 +642,47 @@ pub fn crc32c(init_crc: u32, data: &[u8]) -> u32 {
     unsafe { ffi::kr_crc32c(init_crc, data.as_ptr(), data.len()) }
 }
 
+/// Thread-scoped allocation-counting `GlobalAlloc` wrapper over `std::alloc::System` for tests.
+pub struct CountingAlloc;
+
+thread_local! {
+    static COUNTING_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+static ALLOC_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl CountingAlloc {
+    /// Enable or disable counting on the current thread.
+    pub fn set_counting_thread(enabled: bool) {
+        COUNTING_THREAD.with(|c| c.set(enabled));
+    }
+
+    /// Reset the global allocation counter to zero.
+    pub fn reset() {
+        ALLOC_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Read the current global allocation count.
+    pub fn count() -> usize {
+        ALLOC_COUNT.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+// SAFETY: Delegates directly to `std::alloc::System` while incrementing an atomic counter.
+unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if COUNTING_THREAD.try_with(|c| c.get()).unwrap_or(false) {
+            ALLOC_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` contract; forwarded to `System`.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` contract; forwarded to `System`.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
 #[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
