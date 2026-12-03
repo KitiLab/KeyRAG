@@ -1,4 +1,4 @@
-"""混合检索共享核心：Tantivy BM25 + FAISS IndexHNSWFlat 与 RRF 融合逻辑。"""
+"""Hybrid retrieval core: Tantivy BM25 + FAISS IndexHNSWFlat with RRF fusion."""
 
 from __future__ import annotations
 
@@ -7,41 +7,45 @@ from pathlib import Path
 from typing import Any
 
 import faiss
+import numpy as np
 import tantivy
 
-from _shared import BGE_MODEL, TextEmbedder, dir_size_bytes, load_corpus_records
+from _shared import TextEmbedder, dir_size_bytes, load_corpus_records, prepare_embeddings
 
 
 class HybridRrfCore:
-    """封装 Tantivy BM25 与 FAISS HNSW 索引及 RRF 候选融合。"""
+    """Encapsulates Tantivy BM25 + FAISS HNSW indexes and RRF fusion."""
 
     def __init__(self) -> None:
+        self.corpus_path: Path | None = None
         self.doc_ids: list[str] = []
         self.doc_texts: list[str] = []
         self.t_index: tantivy.Index | None = None
         self.t_searcher: tantivy.Searcher | None = None
-        self.embedder: TextEmbedder | None = None
+        self.embed_in_timer: bool = False
+        self.query_embedder: TextEmbedder | None = None
+        self.query_vecs_map: dict[str, np.ndarray] = {}
         self.f_index: faiss.IndexHNSWFlat | None = None
         self.rrf_k: int = 60
         self.candidate_k: int = 100
+        self.build_notes: str = ""
 
     def load_corpus(self, path: Path) -> int:
+        self.corpus_path = path
         records = load_corpus_records(path)
         self.doc_ids = [r[0] for r in records]
         self.doc_texts = [r[1] for r in records]
         return len(self.doc_ids)
 
-    def build(self, config: dict[str, Any]) -> int:
+    def build(self, config: dict[str, Any], base_notes: str = "") -> int:
         faiss.omp_set_num_threads(1)
         self.rrf_k = int(config.get("rrf_k", 60))
         self.candidate_k = int(config.get("candidate_k", 100))
         tokenizer = str(config.get("tokenizer", "en_stem"))
-        emb_cfg = str(config.get("embedder", BGE_MODEL))
-        emb_name = BGE_MODEL if emb_cfg == "bge-small-en-v1.5" else emb_cfg
-        batch_size = int(config.get("batch_size", 64))
         m_links = int(config.get("M", 32))
         ef_construction = int(config.get("ef_construction", 200))
         ef_search = int(config.get("ef_search", 64))
+        self.embed_in_timer = bool(config.get("embed_in_timer", False))
 
         scratch = Path(str(config["scratch_dir"]))
         idx_dir = scratch / "tantivy_index"
@@ -62,19 +66,24 @@ class HybridRrfCore:
         self.t_index.reload()
         self.t_searcher = self.t_index.searcher()
 
-        self.embedder = TextEmbedder(embedder_name=emb_name, batch_size=batch_size)
-        vecs = self.embedder.embed_documents(self.doc_texts)
-        self.f_index = faiss.IndexHNSWFlat(self.embedder.dim, m_links, faiss.METRIC_INNER_PRODUCT)
+        vecs, self.query_vecs_map, self.query_embedder, dim, self.build_notes = prepare_embeddings(
+            doc_ids=self.doc_ids,
+            doc_texts=self.doc_texts,
+            corpus_path=self.corpus_path,
+            config=config,
+            base_notes=base_notes,
+        )
+        self.f_index = faiss.IndexHNSWFlat(dim, m_links, faiss.METRIC_INNER_PRODUCT)
         self.f_index.hnsw.efConstruction = ef_construction
         self.f_index.hnsw.efSearch = ef_search
         if len(vecs) > 0:
             self.f_index.add(vecs)
 
-        return dir_size_bytes(idx_dir) + len(self.doc_ids) * (self.embedder.dim * 4 + m_links * 2 * 4)
+        return dir_size_bytes(idx_dir) + len(self.doc_ids) * (dim * 4 + m_links * 2 * 4)
 
-    def rrf_candidates(self, text: str, cand_k: int) -> list[tuple[str, float]]:
+    def rrf_candidates(self, text: str, cand_k: int, query_id: str | None = None) -> list[tuple[str, float]]:
         assert self.t_index is not None and self.t_searcher is not None
-        assert self.embedder is not None and self.f_index is not None
+        assert self.f_index is not None
         fused: dict[str, float] = {}
 
         if text.strip():
@@ -90,7 +99,11 @@ class HybridRrfCore:
 
         eff_k = min(cand_k, len(self.doc_ids))
         if eff_k > 0:
-            qvec = self.embedder.embed_query(text)
+            if not self.embed_in_timer and query_id is not None and query_id in self.query_vecs_map:
+                qvec = self.query_vecs_map[query_id]
+            else:
+                assert self.query_embedder is not None
+                qvec = self.query_embedder.embed_query(text)
             scores, indices = self.f_index.search(qvec, eff_k)
             dense_list = [
                 (self.doc_ids[int(idx)], float(score))

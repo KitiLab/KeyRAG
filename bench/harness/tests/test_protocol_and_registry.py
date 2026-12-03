@@ -114,6 +114,24 @@ class TestProtocolAndRegistry(unittest.TestCase):
                     self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
                     self.assertIn(expected_substr, proc.stderr)
 
+    def test_nonfinite_adapter_response_returns_error(self) -> None:
+        tmp_repo = self._make_temp_repo_with_faulty_adapter("faulty-nan", "nonfinite_response.py")
+        os.environ["KR_BENCH_TESTING"] = "1"
+        os.environ["KR_BENCH_FAKE_MANIFEST"] = str(self._fake_manifest)
+        try:
+            run_dir, res = run_benchmark(
+                "faulty-nan",
+                "toy",
+                allow_not_ready=True,
+                repo_root=tmp_repo,
+            )
+            self.assertEqual(res["status"], "error")
+            self.assertIn("non-finite", res["error"])
+            self.assertTrue((run_dir / "result.json").is_file())
+        finally:
+            os.environ.pop("KR_BENCH_TESTING", None)
+            os.environ.pop("KR_BENCH_FAKE_MANIFEST", None)
+
 
 if __name__ == "__main__":
     unittest.main()

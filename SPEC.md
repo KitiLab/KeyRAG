@@ -181,8 +181,8 @@ The core knows nothing about modalities. It stores vectors, pointers, and typed 
 
 | Area | Requirement |
 | --- | --- |
-| Hot-path latency, p50 | 10k chunks: <= 0.05 ms (Phase 0 `bm25-tantivy` baseline: 0.108 ms). 100k chunks: <= 0.20 ms (Phase 0 `bm25-tantivy` baseline: 0.285 ms; `hybrid-rrf`: 2.029 ms). 1M chunks: <= 0.50 ms. Measured from filter to pack, excluding query embedding, on KR-HW-1 |
-| End to end | Under 1 ms lexical / <= 1.0 ms hybrid (100k) excluding query embedding; query embedding latency reported separately (Phase 0 `bge-small-en-v1.5` CPU ONNX single-thread measured ~53 ms/query) |
+| Hot-path latency, p50 | 10k chunks: <= 0.05 ms (Phase 0 `bm25-tantivy` baseline: 0.108 ms). 100k chunks: <= 0.20 ms (Phase 0 `bm25-tantivy` baseline: 0.285 ms; `hybrid-rrf` `embed_in_timer=false`: 2.029 ms). `scifact` / `nfcorpus` `hybrid-rrf` search-only (`embed_in_timer=false`): 0.870 ms / 0.581 ms. Measured from filter to pack (search-only, `embed_in_timer=false` equivalent) on KR-HW-1 |
+| End to end | Under 1 ms lexical / <= 1.0 ms hybrid (100k) search-only (`embed_in_timer=false`); end-to-end with query embedding (`embed_in_timer=true`) reported separately until D-001 (Phase 0 `bge-small-en-v1.5` CPU ONNX single-thread measured 30.162 ms median on `scifact`; `hybrid-rrf` `embed_in_timer=true` p50: 28.149 ms on `scifact`, 15.259 ms on `nfcorpus`) |
 | Memory | Reported per million chunks. Phase 0 @ 100k: `bm25-tantivy` 25.94 MiB index / 209.2 MiB RSS; `dense-hnsw-faiss` 170.90 MiB index / 471.5 MiB RSS. Budget for dev: a 1M-chunk hybrid index fits inside 2.0 GiB (well within 15 GiB RAM on KR-HW-1) |
 | Correctness | Deterministic results. Zero out-of-bounds reads under ASan and UBSan |
 | Robustness | Crash-consistent storage. No input file or query can crash the library |

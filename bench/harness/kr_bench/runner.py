@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import selectors
 import secrets
@@ -319,10 +320,13 @@ class _SubprocessAdapterClient:
 
         line = raw_bytes.decode("utf-8", errors="strict").strip()
         try:
-            resp = json.loads(line)
-        except json.JSONDecodeError as exc:
+            def _reject_non_finite(val: str) -> None:
+                raise ValueError(f"non-finite JSON constant {val!r}")
+
+            resp = json.loads(line, parse_constant=_reject_non_finite)
+        except (json.JSONDecodeError, ValueError) as exc:
             self.close()
-            raise AdapterProtocolError(f"non-JSON stdout during '{cmd_name}': {line!r}") from exc
+            raise AdapterProtocolError(f"non-JSON or non-finite stdout during '{cmd_name}': {line!r}") from exc
 
         if not isinstance(resp, dict):
             raise AdapterProtocolError(f"non-object response during '{cmd_name}': {line!r}")
@@ -382,11 +386,11 @@ def _validate_hello_resp(resp: dict[str, Any], sys_meta: dict[str, Any]) -> None
 def _validate_cmd_fields(resp: dict[str, Any], cmd: str) -> None:
     if cmd == "load_corpus":
         sec = resp.get("seconds")
-        if not isinstance(sec, (int, float)) or isinstance(sec, bool) or sec < 0:
+        if not isinstance(sec, (int, float)) or isinstance(sec, bool) or not math.isfinite(sec) or sec < 0:
             raise AdapterProtocolError(f"load_corpus invalid 'seconds': {sec!r}")
     elif cmd == "build":
         sec = resp.get("seconds")
-        if not isinstance(sec, (int, float)) or isinstance(sec, bool) or sec < 0:
+        if not isinstance(sec, (int, float)) or isinstance(sec, bool) or not math.isfinite(sec) or sec < 0:
             raise AdapterProtocolError(f"build invalid 'seconds': {sec!r}")
         ib = resp.get("index_bytes")
         if ib is not None and (not isinstance(ib, int) or isinstance(ib, bool) or ib < 0):
@@ -586,12 +590,19 @@ def run_benchmark(
             build_cfg["ground_truth_path"] = str(private_gt_path.resolve())
         build_resp = client.call(
             "build",
-            {"seed": seed, "scratch_dir": str(scratch_dir.resolve()), "config": build_cfg},
+            {
+                "seed": seed,
+                "scratch_dir": str(scratch_dir.resolve()),
+                "dataset": loaded_ds.manifest["name"],
+                "config": build_cfg,
+            },
             t_cfg["build"],
         )
         _validate_cmd_fields(build_resp, "build")
         result["build"]["seconds"] = build_resp.get("seconds")
         result["build"]["index_bytes"] = build_resp.get("index_bytes")
+        if isinstance(build_resp.get("notes"), str) and build_resp["notes"]:
+            result["system"]["notes"] = build_resp["notes"]
 
         qb_resp = client.call(
             "query_batch",

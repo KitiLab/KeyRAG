@@ -17,6 +17,8 @@ Each run creates `bench/results/<run_id>/`, where `<run_id>` is `<UTC timestamp>
 
 ## 2. Result Format (`kr-result/1`) Field Specification
 
+All numeric fields in `result.json` MUST be finite (written with `allow_nan=False`; `NaN`, `Infinity`, and `-Infinity` are rejected by `validate_result`). All `build.*` fields and latency fields MUST be non-negative (`>= 0`).
+
 | Field | Type | Nullable | Notes |
 | :--- | :--- | :--- | :--- |
 | `schema` | string | No | Must be `"kr-result/1"` |

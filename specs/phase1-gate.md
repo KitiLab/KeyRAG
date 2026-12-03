@@ -1,32 +1,46 @@
 # Phase 1 Exit Gate Specification
 
+Status: **approved by the owners' delegate (2026-12-03)**
+
 Phase 1 (Text Hybrid Core) is complete only when all five gates (**G1–G5**) pass on `main` and are recorded by the independent reviewer.
 
-## G1: Correctness & Differential Tests
+## G1: Engine Parity (Quality)
 
-- Every optimized SIMD/AVX2 kernel in `kr-kernels` has a scalar reference implementation and a differential test verifying bit-exactness (integer kernels) or `<= 1e-5` tolerance (float kernels).
-- `kr-engine` BM25, dense HNSW, and RRF hybrid retrieval match reference quality on `scifact`, `nfcorpus`, and `fiqa`:
-  - BM25 nDCG@10 within `±0.02` of `bm25-tantivy` (`0.6859` / `0.3158` / `0.2383`).
-  - Hybrid RRF nDCG@10 strictly exceeds standalone BM25 on `scifact`.
+Fed the **same cached `BAAI/bge-small-en-v1.5` vectors** (`bench/baselines/.cache/embeddings/<dataset>-<revision>/`), the KeyRAG engine achieves hybrid `ndcg@10` within `0.01` below `hybrid-rrf` (`bge-small-en-v1.5`):
 
-## G2: Memory Safety & Sanitizers
+- Formula: `keyrag_ndcg@10 >= hybrid_rrf_ndcg@10 - 0.01`
+- **`scifact`**: `0.7167 - 0.01 = 0.7067` (`keyrag_ndcg@10 >= 0.7067`)
+- **`nfcorpus`**: `0.3607 - 0.01 = 0.3507` (`keyrag_ndcg@10 >= 0.3507`)
+- **`fiqa`**: `hybrid_rrf_ndcg@10 - 0.01` (once overnight `scripts/baselines-fiqa-bge.sh` completes)
 
-- `make sanitize-asan`, `make sanitize-ubsan`, and `cargo miri test` pass with zero errors on `kr-format`, `kr-kernels`, `kr-engine`, and `kr-capi`.
-- Every `unsafe` block is quarantined to `kr-kernels`, `kr-capi`, or `crates/kr-format/src/mmap*` and preceded within 5 lines by a `// SAFETY:` comment (`R3`).
+### G1b: Fast-Encoder Cost (Reported, Not Gated)
 
-## G3: Performance vs Phase 0 Baselines (`KR-HW-1`)
+- KeyRAG with `StaticEmbedder` is measured on `scifact`, `nfcorpus`, and `fiqa`, with the `ndcg@10` delta relative to **G1** reported alongside it.
 
-Measured via `kr_bench` (`--passes 5 --warmup 1 --seed 1234`, single-threaded):
-- **BM25 / Lexical hot-path p50**: `<= 0.05 ms` @ 10k chunks, `<= 0.20 ms` @ 100k chunks (beating `bm25-tantivy` at `0.108 ms` and `0.285 ms`).
-- **Hybrid RRF p50** (excluding query embedding): `<= 0.50 ms` @ 10k chunks, `<= 1.00 ms` @ 100k chunks (beating `hybrid-rrf` at `1.205 ms` and `2.029 ms`).
-- **Memory footprint**: `100k` hybrid segment index `< 200 MiB` on disk/memory, scaling `< 2.0 GiB` at `1M` chunks (well within the 15 GiB `KR-HW-1` budget).
+## G2: Speed
 
-## G4: Determinism & Crash Consistency
+KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 10%` of `hybrid-rrf` search-only `p50` on `synth-100000` and on each real dataset. End-to-end latency including query embedding is **reported** next to it, not gated until decision **D-001** is settled.
 
-- Repeated `kr_bench` runs with identical `--seed` produce byte-identical `run.trec` rankings and `rank_stable=true`.
-- Truncated or corrupted `.krseg` / `.krm` files return structured errors without panicking or crashing the host process.
+- Formula: `keyrag_p50_ms <= 0.10 * hybrid_rrf_search_only_p50_ms`
+- **`synth-100000`**: `0.10 * 2.029 ms = 0.203 ms` (`<= 0.203 ms`)
+- **`scifact`**: `0.10 * 0.870 ms = 0.087 ms` (`<= 0.087 ms`)
+- **`nfcorpus`**: `0.10 * 0.581 ms = 0.058 ms` (`<= 0.058 ms`)
+- **`fiqa`**: `0.10 * hybrid_rrf_search_only_p50_ms` (once overnight `scripts/baselines-fiqa-bge.sh` completes)
 
-## G5: Zero-Dependency & C-ABI Hygiene
+## G3: Memory
 
-- `scripts/ci/check-policy.sh` (`R1–R9`) passes with zero violations (`Cargo.lock` has zero external `crates.io` / git dependencies).
-- C-ABI header check (`scripts/ci/check-abi.sh`) passes with zero signature or symbol mismatches.
+KeyRAG `index_bytes <= 1.0 * (bm25_index_bytes + faiss_index_bytes)` on each dataset. Note: `index_bytes` is deterministic, so the thermal state of the measuring run does not matter.
+
+- Formula: `keyrag_index_mib <= 1.0 * (bm25_tantivy_mib + dense_hnsw_faiss_mib)`
+- **`scifact`**: `2.65 + 8.86 = 11.51 MiB` (`<= 11.51 MiB`)
+- **`nfcorpus`**: `1.97 + 6.21 = 8.18 MiB` (`<= 8.18 MiB`)
+- **`synth-100000`**: `25.94 + 170.90 = 196.84 MiB` (`<= 196.84 MiB`)
+- **`fiqa`**: `17.36 MiB + dense_hnsw_faiss_mib` (once overnight `scripts/baselines-fiqa-bge.sh` completes)
+
+## G4: Correctness
+
+- Differential tests (`kr-kernels`), fuzz tests (`kr-format`), crash/fault-injection tests (`kr-index`), and all CI gates (`rust`, `c` with ASan+UBSan, `miri`, `policy` `R1–R9`, `check-abi.sh`, `ci-ok`) pass green.
+
+## G5: Reproducibility
+
+- An independent re-run with identical `--seed` reproduces retrieval quality (`ndcg@10`, `recall@100`) **exact-match** and `p50` latency within **15%**.

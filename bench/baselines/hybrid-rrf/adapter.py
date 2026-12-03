@@ -27,14 +27,15 @@ class HybridRrfAdapter(BaseAdapter):
         return self.core.load_corpus(path)
 
     def build(self, config: dict[str, Any]) -> int | None:
-        return self.core.build(config)
+        idx_bytes = self.core.build(config, base_notes=self.notes)
+        self.build_notes = self.core.build_notes
+        return idx_bytes
 
     def search(self, query_id: str, text: str, k: int) -> list[tuple[str, float]]:
-        _ = query_id
         if not self.core.doc_ids or k <= 0:
             return []
         cand_k = max(self.core.candidate_k, k)
-        return self.core.rrf_candidates(text, cand_k)[:k]
+        return self.core.rrf_candidates(text, cand_k, query_id=query_id)[:k]
 
 
 if __name__ == "__main__":

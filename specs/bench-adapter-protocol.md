@@ -68,14 +68,14 @@ Any missing field, wrong type, or `name`/`mode` mismatch against `adapter.json` 
 
 - The harness always sends **absolute paths** to the adapter.
 - Request: `{"id": N, "cmd": "load_corpus", "path": "<abs/staged/corpus.jsonl>"}`
-- Required response fields: `ok` (`true`), `id` (`N`), `docs` (integer), `seconds` (finite number `>= 0`).
+- Required response fields: `ok` (`true`), `id` (`N`), `docs` (integer), `seconds` (finite number `>= 0`). Non-finite (`NaN`, `Infinity`, `-Infinity`) or negative values in `seconds` are fatal protocol errors (`status: "error"`).
 - `docs` MUST equal the exact number of documents in `corpus.jsonl`; mismatch is an error.
 
 ## 7. `build` Command
 
 - Request: `{"id": N, "cmd": "build", "seed": <int>, "scratch_dir": "<abs writable dir>", "config": {...}}`
 - The adapter may write persistent index files **only** under `scratch_dir`.
-- Required response fields: `ok` (`true`), `id` (`N`), `seconds` (finite number `>= 0`), `index_bytes` (`int >= 0` or `null`).
+- Required response fields: `ok` (`true`), `id` (`N`), `seconds` (finite number `>= 0`), `index_bytes` (`int >= 0` or `null`). Non-finite (`NaN`, `Infinity`, `-Infinity`) or negative values in `seconds`, `index_bytes`, or any `build.*` field are fatal protocol errors (`status: "error"`).
 - `index_bytes` is the total bytes of persistent index files written under `scratch_dir`, or the adapter's own estimate of its in-memory index size if it writes none, or `null` if unknown; the adapter states which in `notes`.
 - The objective memory metric is `peak_rss_kib`, measured externally by the harness.
 
@@ -111,7 +111,7 @@ Required response fields: `ok` (`true`), `id` (`N`), `queries` (int matching `qu
 - Everything the system does for a query (tokenization, embedding, candidate search, fusion, reranking) is **inside** the timer.
 - Reading queries from `queries.jsonl` and writing `run.trec` / `latencies.u64le` to disk are **outside** the timer.
 - Runtime overheads of the adapter's language (garbage collection, interpreter) are part of that system's measured latency.
-- A measured latency of `0 ns` is **invalid** and treated as a protocol error.
+- A measured latency of `0 ns`, or any non-finite or negative latency, is **invalid** and treated as a protocol error (`status: "error"`).
 
 ## 10. `run.trec` Rules
 

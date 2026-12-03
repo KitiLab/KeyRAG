@@ -404,8 +404,11 @@ for p in py_files:
                 if top in ("importlib", "builtins") or top not in allowed_top:
                     bad.append(f"{p}:{node.lineno}: disallowed import from '{node.module}'")
         elif isinstance(node, ast.Name):
-            if node.id in ("__import__", "exec", "eval", "compile"):
+            if node.id in ("__import__", "exec", "eval", "compile", "__builtins__", "builtins"):
                 bad.append(f"{p}:{node.lineno}: disallowed dynamic name '{node.id}'")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in ("__builtins__", "builtins", "__import__"):
+                bad.append(f"{p}:{node.lineno}: disallowed dynamic attribute '{node.attr}'")
         elif isinstance(node, ast.Call):
             fn = node.func
             if isinstance(fn, ast.Name) and fn.id in ("getattr", "setattr", "globals", "vars"):

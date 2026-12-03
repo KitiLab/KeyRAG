@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""近似稠密向量基线适配器：FAISS IndexHNSWFlat (M=32, efConstruction=200, efSearch=64)。"""
+"""Approximate dense vector baseline adapter: FAISS IndexHNSWFlat (M=32, efConstruction=200, efSearch=64)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import faiss
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from _shared import BGE_MODEL, TextEmbedder, load_corpus_records  # noqa: E402
+from _shared import TextEmbedder, load_corpus_records, prepare_embeddings  # noqa: E402
 from kr_bench.adapter_sdk import BaseAdapter, run_adapter_loop  # noqa: E402
 
 
@@ -23,12 +24,16 @@ class DenseHnswFaissAdapter(BaseAdapter):
     notes = "FAISS IndexHNSWFlat(IP); index_bytes is n_docs * (dim * 4 + M * 2 * 4) estimated in-memory bytes."
 
     def __init__(self) -> None:
+        self.corpus_path: Path | None = None
         self.doc_ids: list[str] = []
         self.doc_texts: list[str] = []
-        self.embedder: TextEmbedder | None = None
+        self.embed_in_timer: bool = False
+        self.query_embedder: TextEmbedder | None = None
+        self.query_vecs_map: dict[str, np.ndarray] = {}
         self.index: faiss.IndexHNSWFlat | None = None
 
     def load_corpus(self, path: Path) -> int:
+        self.corpus_path = path
         records = load_corpus_records(path)
         self.doc_ids = [r[0] for r in records]
         self.doc_texts = [r[1] for r in records]
@@ -36,29 +41,36 @@ class DenseHnswFaissAdapter(BaseAdapter):
 
     def build(self, config: dict[str, Any]) -> int | None:
         faiss.omp_set_num_threads(1)
-        emb_cfg = str(config.get("embedder", BGE_MODEL))
-        emb_name = BGE_MODEL if emb_cfg == "bge-small-en-v1.5" else emb_cfg
-        batch_size = int(config.get("batch_size", 64))
         m_links = int(config.get("M", 32))
         ef_construction = int(config.get("ef_construction", 200))
         ef_search = int(config.get("ef_search", 64))
+        self.embed_in_timer = bool(config.get("embed_in_timer", False))
 
-        self.embedder = TextEmbedder(embedder_name=emb_name, batch_size=batch_size)
-        vecs = self.embedder.embed_documents(self.doc_texts)
-        self.index = faiss.IndexHNSWFlat(self.embedder.dim, m_links, faiss.METRIC_INNER_PRODUCT)
+        vecs, self.query_vecs_map, self.query_embedder, dim, notes = prepare_embeddings(
+            doc_ids=self.doc_ids,
+            doc_texts=self.doc_texts,
+            corpus_path=self.corpus_path,
+            config=config,
+            base_notes=self.notes,
+        )
+        self.build_notes = notes
+        self.index = faiss.IndexHNSWFlat(dim, m_links, faiss.METRIC_INNER_PRODUCT)
         self.index.hnsw.efConstruction = ef_construction
         self.index.hnsw.efSearch = ef_search
         if len(vecs) > 0:
             self.index.add(vecs)
-        return len(self.doc_ids) * (self.embedder.dim * 4 + m_links * 2 * 4)
+        return len(self.doc_ids) * (dim * 4 + m_links * 2 * 4)
 
     def search(self, query_id: str, text: str, k: int) -> list[tuple[str, float]]:
-        _ = query_id
-        assert self.embedder is not None and self.index is not None
+        assert self.index is not None
         if not self.doc_ids or k <= 0:
             return []
         eff_k = min(k, len(self.doc_ids))
-        qvec = self.embedder.embed_query(text)
+        if not self.embed_in_timer and query_id in self.query_vecs_map:
+            qvec = self.query_vecs_map[query_id]
+        else:
+            assert self.query_embedder is not None
+            qvec = self.query_embedder.embed_query(text)
         scores, indices = self.index.search(qvec, eff_k)
         out: list[tuple[str, float]] = []
         for idx, score in zip(indices[0], scores[0]):

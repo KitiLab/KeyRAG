@@ -19,6 +19,7 @@ class BaseAdapter:
     test_only: bool = True
     language: str = "Python 3 stdlib"
     notes: str = ""
+    build_notes: str | None = None
     endpoint: str | None = None
 
     def load_corpus(self, path: Path) -> int:
@@ -85,15 +86,18 @@ def run_adapter_loop(adapter: BaseAdapter) -> int:
                     cfg.setdefault("seed", req["seed"])
                 if "scratch_dir" in req:
                     cfg.setdefault("scratch_dir", req["scratch_dir"])
+                if "dataset" in req:
+                    cfg.setdefault("_dataset", req["dataset"])
                 idx_bytes = adapter.build(cfg)
-                _write_resp(
-                    {
-                        "ok": True,
-                        "id": req_id,
-                        "seconds": round(time.perf_counter() - t0, 6),
-                        "index_bytes": idx_bytes,
-                    }
-                )
+                build_resp: dict[str, Any] = {
+                    "ok": True,
+                    "id": req_id,
+                    "seconds": round(time.perf_counter() - t0, 6),
+                    "index_bytes": idx_bytes,
+                }
+                if adapter.build_notes:
+                    build_resp["notes"] = adapter.build_notes
+                _write_resp(build_resp)
             elif cmd == "query_batch":
                 resp = _handle_query_batch(
                     adapter,

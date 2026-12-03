@@ -273,6 +273,13 @@ class TestCheckPolicy(unittest.TestCase):
             "eval('1+1')\n",
             "compile('1+1', '<x>', 'eval')\n",
             "getattr(object(), '__import__')\n",
+            'x = __builtins__["__import__"]\n',
+            "x = __builtins__.__import__\n",
+            'b = __builtins__; b["__import__"]("os")\n',
+            "import builtins as bi\n",
+            "from builtins import __import__ as imp\n",
+            "builtins.__import__('os')\n",
+            "b = builtins\n",
         ]
         for snippet in cases:
             with self.subTest(snippet=snippet.strip()):

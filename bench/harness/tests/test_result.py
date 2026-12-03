@@ -99,6 +99,25 @@ class TestResultValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_result(broken)
 
+    def test_nonfinite_and_negative_values_rejected(self) -> None:
+        cases = [
+            lambda d: d["build"].__setitem__("seconds", float("nan")),
+            lambda d: d["build"].__setitem__("seconds", float("inf")),
+            lambda d: d["build"].__setitem__("seconds", float("-inf")),
+            lambda d: d["build"].__setitem__("seconds", -0.1),
+            lambda d: d["build"].__setitem__("index_bytes", -1),
+            lambda d: d["metrics"]["quality"].__setitem__("ndcg@10", float("nan")),
+            lambda d: d["metrics"]["latency"].__setitem__("mean_ns", float("nan")),
+            lambda d: d["metrics"]["latency"].__setitem__("stdev_ns", float("inf")),
+            lambda d: d["metrics"]["latency"].__setitem__("min_ns", -1),
+        ]
+        for idx, mutator in enumerate(cases):
+            with self.subTest(case=idx):
+                broken = _valid_result()
+                mutator(broken)
+                with self.assertRaises(ValueError):
+                    validate_result(broken)
+
 
 if __name__ == "__main__":
     unittest.main()

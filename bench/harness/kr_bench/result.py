@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -58,7 +59,7 @@ def _is_int(v: Any) -> bool:
 
 
 def _is_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def file_digest_entry(path: Path) -> dict[str, Any]:
@@ -175,11 +176,11 @@ def validate_result(data: dict[str, Any]) -> None:
             if k.startswith("queries_"):
                 if not _is_int(m["quality"][k]) or m["quality"][k] < 0:
                     raise ValueError(f"metrics.quality.{k} must be int >= 0")
-            elif not _is_num(m["quality"][k]):
-                raise ValueError(f"metrics.quality.{k} must be numeric")
+            elif not _is_num(m["quality"][k]) or m["quality"][k] < 0:
+                raise ValueError(f"metrics.quality.{k} must be finite non-negative numeric")
         for k in REQUIRED_LATENCY_KEYS:
-            if k not in m["latency"] or not _is_num(m["latency"][k]):
-                raise ValueError(f"metrics.latency.{k} must be numeric")
+            if k not in m["latency"] or not _is_num(m["latency"][k]) or m["latency"][k] < 0:
+                raise ValueError(f"metrics.latency.{k} must be finite non-negative numeric")
 
     files = data["files"]
     if not isinstance(files, dict):
@@ -194,6 +195,6 @@ def write_result_atomic(run_dir: Path, data: dict[str, Any]) -> Path:
     validate_result(data)
     target = run_dir / "result.json"
     tmp = run_dir / ".result.json.tmp"
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     os.replace(tmp, target)
     return target
