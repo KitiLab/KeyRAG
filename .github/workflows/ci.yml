@@ -65,6 +65,15 @@ jobs:
         env:
           KR_REQUIRE_SANITIZERS: "1"
         run: make -C kernels/bench sanitize
+      - name: Run kernel differential tests (gcc and clang)
+        env:
+          KR_REQUIRE_AVX2: "1"
+        run: make -C kernels test
+      - name: Run kernel sanitizer tests (gcc and clang)
+        env:
+          KR_REQUIRE_AVX2: "1"
+          KR_REQUIRE_SANITIZERS: "1"
+        run: make -C kernels sanitize-test
 
   miri:
     name: miri

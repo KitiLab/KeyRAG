@@ -1,0 +1,121 @@
+#include "kr_kernels_internal.h"
+#include <stdlib.h>
+#include <string.h>
+
+static kr_isa_t g_active_isa = KR_ISA_SCALAR;
+static int g_has_avx2 = 0;
+static int g_has_sse42 = 0;
+
+static void (*fn_i8_dot_batch)(const int8_t * restrict, const int8_t * restrict, size_t, size_t, int32_t * restrict) = kr_i8_dot_batch_ref;
+static size_t (*fn_i8_score_topk)(const int8_t * restrict, float, const int8_t * restrict, const float * restrict, size_t, size_t, const uint64_t * restrict, size_t, uint32_t * restrict, float * restrict) = kr_i8_score_topk_ref;
+static void (*fn_hamming_batch)(const uint8_t * restrict, const uint8_t * restrict, size_t, size_t, uint32_t * restrict) = kr_hamming_batch_ref;
+static size_t (*fn_hamming_scan_topk)(const uint8_t * restrict, const uint8_t * restrict, size_t, size_t, const uint64_t * restrict, size_t, uint32_t * restrict, uint32_t * restrict) = kr_hamming_scan_topk_ref;
+static float (*fn_f32_dot)(const float * restrict, const float * restrict, size_t) = kr_f32_dot_ref;
+static float (*fn_quantize_i8)(const float * restrict, size_t, size_t, int8_t * restrict) = kr_quantize_i8_ref;
+static void (*fn_sign_bits)(const float * restrict, size_t, size_t, uint8_t * restrict) = kr_sign_bits_ref;
+static void (*fn_bitunpack128)(const uint8_t * restrict, uint8_t, size_t, uint32_t * restrict) = kr_bitunpack128_ref;
+static void (*fn_prefix_sum)(uint32_t * restrict, size_t, uint32_t) = kr_prefix_sum_ref;
+static void (*fn_bm25_accumulate)(const uint32_t * restrict, const uint32_t * restrict, const uint32_t * restrict, size_t, float, float, float, float * restrict) = kr_bm25_accumulate_ref;
+static size_t (*fn_topk_threshold_filter)(const uint32_t * restrict, const float * restrict, size_t, float, uint32_t * restrict, float * restrict) = kr_topk_threshold_filter_ref;
+static size_t (*fn_topk_merge)(const uint32_t * restrict, const float * restrict, size_t, const uint32_t * restrict, const float * restrict, size_t, size_t, uint32_t * restrict, float * restrict) = kr_topk_merge_ref;
+static void (*fn_bitmap_and)(uint64_t * restrict, const uint64_t * restrict, const uint64_t * restrict, size_t) = kr_bitmap_and_ref;
+static void (*fn_bitmap_or)(uint64_t * restrict, const uint64_t * restrict, const uint64_t * restrict, size_t) = kr_bitmap_or_ref;
+static void (*fn_bitmap_andnot)(uint64_t * restrict, const uint64_t * restrict, const uint64_t * restrict, size_t) = kr_bitmap_andnot_ref;
+static uint64_t (*fn_bitmap_popcount)(const uint64_t * restrict, size_t) = kr_bitmap_popcount_ref;
+static size_t (*fn_bitmap_iterate)(const uint64_t * restrict, size_t, uint32_t * restrict, size_t) = kr_bitmap_iterate_ref;
+static uint32_t (*fn_crc32c)(uint32_t, const uint8_t *, size_t) = kr_crc32c_ref;
+
+void kr_kernels_init(void) {
+    __builtin_cpu_init();
+    g_has_avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
+    g_has_sse42 = __builtin_cpu_supports("sse4.2") ? 1 : 0;
+
+    const char *force = getenv("KR_FORCE_ISA");
+    int use_avx2 = g_has_avx2;
+    int use_sse42 = g_has_sse42;
+
+    if (force != NULL && strcmp(force, "scalar") == 0) {
+        use_avx2 = 0;
+        use_sse42 = 0;
+    } else if (force != NULL && strcmp(force, "avx2") == 0 && g_has_avx2) {
+        use_avx2 = 1;
+    }
+
+    if (use_avx2) {
+        g_active_isa = KR_ISA_AVX2;
+        fn_i8_dot_batch = kr_i8_dot_batch_avx2;
+        fn_i8_score_topk = kr_i8_score_topk_avx2;
+        fn_hamming_batch = kr_hamming_batch_avx2;
+        fn_hamming_scan_topk = kr_hamming_scan_topk_avx2;
+        fn_f32_dot = kr_f32_dot_avx2;
+        fn_quantize_i8 = kr_quantize_i8_avx2;
+        fn_sign_bits = kr_sign_bits_avx2;
+        fn_bitunpack128 = kr_bitunpack128_avx2;
+        fn_prefix_sum = kr_prefix_sum_avx2;
+        fn_bm25_accumulate = kr_bm25_accumulate_avx2;
+        fn_topk_threshold_filter = kr_topk_threshold_filter_avx2;
+        fn_topk_merge = kr_topk_merge_avx2;
+        fn_bitmap_and = kr_bitmap_and_avx2;
+        fn_bitmap_or = kr_bitmap_or_avx2;
+        fn_bitmap_andnot = kr_bitmap_andnot_avx2;
+        fn_bitmap_popcount = kr_bitmap_popcount_avx2;
+        fn_bitmap_iterate = kr_bitmap_iterate_avx2;
+    } else {
+        g_active_isa = KR_ISA_SCALAR;
+        fn_i8_dot_batch = kr_i8_dot_batch_ref;
+        fn_i8_score_topk = kr_i8_score_topk_ref;
+        fn_hamming_batch = kr_hamming_batch_ref;
+        fn_hamming_scan_topk = kr_hamming_scan_topk_ref;
+        fn_f32_dot = kr_f32_dot_ref;
+        fn_quantize_i8 = kr_quantize_i8_ref;
+        fn_sign_bits = kr_sign_bits_ref;
+        fn_bitunpack128 = kr_bitunpack128_ref;
+        fn_prefix_sum = kr_prefix_sum_ref;
+        fn_bm25_accumulate = kr_bm25_accumulate_ref;
+        fn_topk_threshold_filter = kr_topk_threshold_filter_ref;
+        fn_topk_merge = kr_topk_merge_ref;
+        fn_bitmap_and = kr_bitmap_and_ref;
+        fn_bitmap_or = kr_bitmap_or_ref;
+        fn_bitmap_andnot = kr_bitmap_andnot_ref;
+        fn_bitmap_popcount = kr_bitmap_popcount_ref;
+        fn_bitmap_iterate = kr_bitmap_iterate_ref;
+    }
+    fn_crc32c = use_sse42 ? kr_crc32c_sse42 : kr_crc32c_ref;
+}
+
+kr_isa_t kr_kernels_active_isa(void) { return g_active_isa; }
+int kr_kernels_has_avx2(void) { return g_has_avx2; }
+int kr_kernels_has_sse42(void) { return g_has_sse42; }
+
+void kr_i8_dot_batch(const int8_t * restrict q, const int8_t * restrict rows, size_t n_rows, size_t padded_dim, int32_t * restrict out) {
+    fn_i8_dot_batch(q, rows, n_rows, padded_dim, out);
+}
+size_t kr_i8_score_topk(const int8_t * restrict q, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t n_rows, size_t padded_dim, const uint64_t * restrict allowed, size_t k, uint32_t * restrict out_ids, float * restrict out_scores) {
+    return fn_i8_score_topk(q, qscale, rows, row_scales, n_rows, padded_dim, allowed, k, out_ids, out_scores);
+}
+void kr_hamming_batch(const uint8_t * restrict qb, const uint8_t * restrict rb, size_t n_rows, size_t stride, uint32_t * restrict out) {
+    fn_hamming_batch(qb, rb, n_rows, stride, out);
+}
+size_t kr_hamming_scan_topk(const uint8_t * restrict qb, const uint8_t * restrict rb, size_t n_rows, size_t stride, const uint64_t * restrict allowed, size_t k, uint32_t * restrict out_ids, uint32_t * restrict out_dists) {
+    return fn_hamming_scan_topk(qb, rb, n_rows, stride, allowed, k, out_ids, out_dists);
+}
+float kr_f32_dot(const float * restrict a, const float * restrict b, size_t len) { return fn_f32_dot(a, b, len); }
+float kr_quantize_i8(const float * restrict src, size_t dim, size_t padded_dim, int8_t * restrict dst) { return fn_quantize_i8(src, dim, padded_dim, dst); }
+void kr_sign_bits(const float * restrict src, size_t dim, size_t stride, uint8_t * restrict dst) { fn_sign_bits(src, dim, stride, dst); }
+void kr_bitunpack128(const uint8_t * restrict src, uint8_t width, size_t count, uint32_t * restrict out) { fn_bitunpack128(src, width, count, out); }
+void kr_prefix_sum(uint32_t * restrict buf, size_t count, uint32_t initial) { fn_prefix_sum(buf, count, initial); }
+void kr_bm25_accumulate(const uint32_t * restrict doc_ids, const uint32_t * restrict tfs, const uint32_t * restrict doc_lens, size_t count, float w, float c0, float c1, float * restrict out_scores) {
+    fn_bm25_accumulate(doc_ids, tfs, doc_lens, count, w, c0, c1, out_scores);
+}
+size_t kr_topk_threshold_filter(const uint32_t * restrict ids, const float * restrict scores, size_t count, float threshold, uint32_t * restrict out_ids, float * restrict out_scores) {
+    return fn_topk_threshold_filter(ids, scores, count, threshold, out_ids, out_scores);
+}
+size_t kr_topk_merge(const uint32_t * restrict ids_a, const float * restrict scores_a, size_t count_a, const uint32_t * restrict ids_b, const float * restrict scores_b, size_t count_b, size_t k, uint32_t * restrict out_ids, float * restrict out_scores) {
+    return fn_topk_merge(ids_a, scores_a, count_a, ids_b, scores_b, count_b, k, out_ids, out_scores);
+}
+void kr_bitmap_and(uint64_t * restrict dst, const uint64_t * restrict a, const uint64_t * restrict b, size_t n_words) { fn_bitmap_and(dst, a, b, n_words); }
+void kr_bitmap_or(uint64_t * restrict dst, const uint64_t * restrict a, const uint64_t * restrict b, size_t n_words) { fn_bitmap_or(dst, a, b, n_words); }
+void kr_bitmap_andnot(uint64_t * restrict dst, const uint64_t * restrict a, const uint64_t * restrict b, size_t n_words) { fn_bitmap_andnot(dst, a, b, n_words); }
+uint64_t kr_bitmap_popcount(const uint64_t * restrict a, size_t n_words) { return fn_bitmap_popcount(a, n_words); }
+size_t kr_bitmap_iterate(const uint64_t * restrict a, size_t n_words, uint32_t * restrict out_ids, size_t max_ids) { return fn_bitmap_iterate(a, n_words, out_ids, max_ids); }
+uint32_t kr_crc32c(uint32_t init_crc, const uint8_t * data, size_t len) { return fn_crc32c(init_crc, data, len); }
