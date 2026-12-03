@@ -39,6 +39,17 @@ size_t kr_i8_score_topk(
     float * restrict out_scores
 );
 
+void kr_i8_score_rows(
+    const int8_t * restrict query,
+    float qscale,
+    const int8_t * restrict rows,
+    const float * restrict row_scales,
+    size_t padded_dim,
+    const uint32_t * restrict row_ids,
+    size_t n_ids,
+    float * restrict out_scores
+);
+
 void kr_hamming_batch(
     const uint8_t * restrict query_bits,
     const uint8_t * restrict rows_bits,

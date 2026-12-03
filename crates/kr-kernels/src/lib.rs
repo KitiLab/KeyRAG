@@ -63,6 +63,16 @@ mod ffi {
             out_ids: *mut u32,
             out_scores: *mut f32,
         ) -> usize;
+        pub fn kr_i8_score_rows(
+            query: *const i8,
+            qscale: f32,
+            rows: *const i8,
+            row_scales: *const f32,
+            padded_dim: usize,
+            row_ids: *const u32,
+            n_ids: usize,
+            out_scores: *mut f32,
+        );
         pub fn kr_hamming_batch(
             query_bits: *const u8,
             rows_bits: *const u8,
@@ -303,6 +313,51 @@ pub fn i8_score_topk(
             out_scores.as_mut_ptr(),
         )
     })
+}
+
+#[cfg(not(miri))]
+pub fn i8_score_rows(
+    query: &[i8],
+    qscale: f32,
+    rows: &[i8],
+    row_scales: &[f32],
+    padded_dim: usize,
+    row_ids: &[u32],
+    out_scores: &mut [f32],
+) -> Result<(), KernelError> {
+    if padded_dim == 0 || !padded_dim.is_multiple_of(64) || query.len() < padded_dim {
+        return Err(KernelError::InvalidAlignmentOrDimension(
+            "invalid padded_dim or query",
+        ));
+    }
+    if out_scores.len() < row_ids.len() {
+        return Err(KernelError::BufferTooSmall("out_scores too small"));
+    }
+    for &id in row_ids {
+        let idx = id as usize;
+        let end = idx
+            .checked_add(1)
+            .and_then(|v| v.checked_mul(padded_dim))
+            .ok_or(KernelError::InvalidLength("row id overflow"))?;
+        if idx >= row_scales.len() || end > rows.len() {
+            return Err(KernelError::BufferTooSmall("row_id out of bounds"));
+        }
+    }
+    ffi::ensure_init();
+    // SAFETY: padded_dim, query, out_scores, and every row_id in row_ids are bounds-checked above.
+    unsafe {
+        ffi::kr_i8_score_rows(
+            query.as_ptr(),
+            qscale,
+            rows.as_ptr(),
+            row_scales.as_ptr(),
+            padded_dim,
+            row_ids.as_ptr(),
+            row_ids.len(),
+            out_scores.as_mut_ptr(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(miri))]
@@ -604,6 +659,11 @@ mod tests {
         let mut bits = vec![0u8; 16];
         sign_bits(&v, 16, &mut bits).unwrap();
         assert_eq!(bits[0], 0xFF);
+
+        let mut row_scores = vec![0.0f32; 1];
+        i8_score_rows(&q, sc, &q, &[sc], 64, &[0], &mut row_scores).unwrap();
+        assert_eq!(row_scores[0], (dots[0] as f32) * (sc * sc));
+        assert!(i8_score_rows(&q, sc, &q, &[sc], 64, &[1], &mut row_scores).is_err());
     }
 
     #[test]

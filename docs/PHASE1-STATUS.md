@@ -1,15 +1,25 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W1c` (`phase1/wp1c-format`) — `kr-kernels` + `kr-format` ready for PR/CI (WP1 complete on merge)
-- **Last Updated (UTC):** `2026-12-03T09:18:00Z`
+- **Current Sub-Milestone:** `W2a` (`phase1/wp2a-prelude`) — kernel case counts, `i8_score_topk` tuning, `i8_score_rows`
+- **Last Updated (UTC):** `2026-12-03T10:00:00Z`
 
-## Work Package 1 (`foundations`)
+## Work Package 1 (`foundations`) — COMPLETE
 
 | Sub-Milestone | Branch | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | W1a: specs & amendments | `phase1/wp1a-specs` | Merged (`328651f`) | PR #25 merged |
 | W1b: kernel library | `phase1/wp1b-kernels` | Merged (`03a84d4`) | PR #26 merged |
-| W1c: `kr-kernels` + `kr-format` | `phase1/wp1c-format` | In Progress | `kr-kernels` FFI wrappers + `kr-format` (`crc32c`, `bitmap`, `mmap`, `reader`, `writer`), 200k fuzz + 2,000 round-trip + 100% byte-flip + golden-1.hex |
+| W1c: `kr-kernels` + `kr-format` | `phase1/wp1c-format` | Merged (`f371c0a`) | PR #27 merged |
+
+## Work Package 2 (`search core`)
+
+| Sub-Milestone | Branch | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| W2a: prelude | `phase1/wp2a-prelude` | In Progress | Kernel counts, `i8_score_topk` tuning, `i8_score_rows` |
+| W2b: analyzer & lexical | `phase1/wp2b-lexical` | Pending | — |
+| W2c: dense & D-006 | `phase1/wp2c-dense` | Pending | — |
+| W2d: static encoder | `phase1/wp2d-static-encoder` | Pending | — |
+| W2e: query engine | `phase1/wp2e-engine` | Pending | — |
 
 ## Resume Commands
 

@@ -60,7 +60,7 @@ sanitize-gcc:
 	@if printf 'int main(void){return 0;}\n' | $(CC_GCC) -x c - -fsanitize=address,undefined -o /tmp/kr-k-san-gcc >/dev/null 2>&1; then \
 		rm -f /tmp/kr-k-san-gcc; \
 		$(MAKE) build-gcc-san; \
-		KR_TEST_CASES=$${KR_TEST_CASES:-50000} UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/gcc-san/test_kernels; \
+		KR_TEST_CASES=$${KR_TEST_CASES:-200000} UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/gcc-san/test_kernels; \
 	else \
 		rm -f /tmp/kr-k-san-gcc; \
 		if [ "$${KR_REQUIRE_SANITIZERS:-0}" = "1" ]; then echo "FAIL gcc sanitizer"; exit 1; else echo "SKIP gcc sanitizer"; fi; \
@@ -70,7 +70,7 @@ sanitize-clang:
 	@if printf 'int main(void){return 0;}\n' | $(CC_CLANG) -x c - -fsanitize=address,undefined -o /tmp/kr-k-san-clang >/dev/null 2>&1; then \
 		rm -f /tmp/kr-k-san-clang; \
 		$(MAKE) build-clang-san; \
-		KR_TEST_CASES=$${KR_TEST_CASES:-50000} UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/clang-san/test_kernels; \
+		KR_TEST_CASES=$${KR_TEST_CASES:-200000} UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(OUT_DIR)/clang-san/test_kernels; \
 	else \
 		rm -f /tmp/kr-k-san-clang; \
 		if [ "$${KR_REQUIRE_SANITIZERS:-0}" = "1" ]; then echo "FAIL clang sanitizer"; exit 1; else echo "SKIP clang sanitizer"; fi; \

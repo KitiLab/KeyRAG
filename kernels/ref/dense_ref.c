@@ -121,6 +121,27 @@ size_t kr_i8_score_topk_ref(
     return count;
 }
 
+void kr_i8_score_rows_ref(
+    const int8_t * restrict query,
+    float qscale,
+    const int8_t * restrict rows,
+    const float * restrict row_scales,
+    size_t padded_dim,
+    const uint32_t * restrict row_ids,
+    size_t n_ids,
+    float * restrict out_scores
+) {
+    for (size_t i = 0; i < n_ids; i++) {
+        size_t r = (size_t)row_ids[i];
+        const int8_t *row = rows + r * padded_dim;
+        int32_t dot = 0;
+        for (size_t j = 0; j < padded_dim; j++) {
+            dot += (int32_t)query[j] * (int32_t)row[j];
+        }
+        out_scores[i] = (float)dot * (qscale * row_scales[r]);
+    }
+}
+
 static inline uint32_t popcnt_u64_sw(uint64_t x) {
     x = x - ((x >> 1) & 0x5555555555555555ULL);
     x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);

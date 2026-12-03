@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static double now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #cond); abort(); } } while (0)
 
@@ -82,6 +89,14 @@ static void test_known_answers(size_t *kat_count) {
     if (kr_kernels_has_avx2()) {
         kr_i8_dot_batch_avx2(q, rows, 2, 64, dots_avx);
         CHECK(!(dots_avx[0] != -13 || dots_avx[1] != 889));
+    }
+    uint32_t kat_ids[2] = {1, 0};
+    float kat_scales[2] = {0.5f, 0.25f};
+    float kat_sr[2], kat_sa[2];
+    kr_i8_score_rows_ref(q, 0.25f, rows, kat_scales, 64, kat_ids, 2, kat_sr);
+    if (kr_kernels_has_avx2()) {
+        kr_i8_score_rows_avx2(q, 0.25f, rows, kat_scales, 64, kat_ids, 2, kat_sa);
+        CHECK(memcmp(kat_sr, kat_sa, 8) == 0);
     }
     (*kat_count)++;
 
@@ -164,26 +179,25 @@ int main(void) {
     size_t kat_count = 0;
     test_known_answers(&kat_count);
 
-    size_t total_cases = 1000000;
+    size_t per_kernel = 1000000;
     const char *env_cases = getenv("KR_TEST_CASES");
     if (env_cases != NULL && *env_cases) {
-        total_cases = (size_t)strtoull(env_cases, NULL, 10);
+        per_kernel = (size_t)strtoull(env_cases, NULL, 10);
     }
-    if (total_cases < 100) total_cases = 100;
+    if (per_kernel < 50) per_kernel = 50;
 
     if (!kr_kernels_has_avx2()) {
         printf("PASS kat=%zu (AVX2 diff skipped)\n", kat_count);
         return 0;
     }
 
-    /* Distribute KR_TEST_CASES across all kernel families */
-    size_t per_kernel = total_cases / 10;
-    if (per_kernel < 50) per_kernel = 50;
+    double t_start = now_s();
 
-    /* 1. i8_dot_batch & i8_score_topk (multiples of 64, including 384 and extremes) */
+    /* 1. i8_dot_batch, i8_score_topk & i8_score_rows (multiples of 64, including 384 and extremes) */
+    double t0 = now_s();
     for (size_t c = 0; c < per_kernel; c++) {
         size_t pdim = (c % 5 == 0) ? 384 : (64 * (1 + (c % 8)));
-        size_t nrows = (c < 4) ? c : (1 + xr_range(32));
+        size_t nrows = (c < 4) ? c : ((c % 512 == 0) ? (128 + xr_range(129)) : (1 + xr_range(32)));
         size_t mis = xr_range(64);
         uint8_t *rq, *rr, *rs, *ra;
         int8_t *q = (int8_t *)alloc_guarded(pdim, mis, &rq);
@@ -200,7 +214,7 @@ int main(void) {
         for (size_t r = 0; r < nrows; r++) scales[r] = 0.01f * (float)(1 + xr_range(100));
         for (size_t w = 0; w < nwords; w++) allowed[w] = xr64();
 
-        int32_t d_ref[64], d_avx[64];
+        int32_t d_ref[256], d_avx[256];
         kr_i8_dot_batch_ref(q, rows, nrows, pdim, d_ref);
         kr_i8_dot_batch_avx2(q, rows, nrows, pdim, d_avx);
         if (nrows > 0 && memcmp(d_ref, d_avx, nrows * sizeof(int32_t)) != 0) {
@@ -208,9 +222,9 @@ int main(void) {
             abort();
         }
 
-        size_t k = 1 + xr_range(16);
-        uint32_t id_r[32], id_a[32];
-        float sc_r[32], sc_a[32];
+        size_t k = 1 + xr_range(64);
+        uint32_t id_r[256], id_a[256];
+        float sc_r[256], sc_a[256];
         const uint64_t *bit_ptr = (c & 1) ? allowed : NULL;
         size_t nr = kr_i8_score_topk_ref(q, 0.25f, rows, scales, nrows, pdim, bit_ptr, k, id_r, sc_r);
         size_t na = kr_i8_score_topk_avx2(q, 0.25f, rows, scales, nrows, pdim, bit_ptr, k, id_a, sc_a);
@@ -218,10 +232,32 @@ int main(void) {
             fprintf(stderr, "FAIL i8_score_topk c=%zu nr=%zu na=%zu\n", c, nr, na);
             abort();
         }
+
+        if (nrows > 0) {
+            size_t n_ids = (c < 4) ? c : (1 + xr_range(32));
+            uint32_t rids[32];
+            float sr_ref[32], sr_avx[32];
+            for (size_t i = 0; i < n_ids; i++) rids[i] = (uint32_t)xr_range(nrows);
+            kr_i8_score_rows_ref(q, 0.25f, rows, scales, pdim, rids, n_ids, sr_ref);
+            kr_i8_score_rows_avx2(q, 0.25f, rows, scales, pdim, rids, n_ids, sr_avx);
+            if (n_ids > 0 && memcmp(sr_ref, sr_avx, n_ids * sizeof(float)) != 0) {
+                fprintf(stderr, "FAIL i8_score_rows c=%zu\n", c);
+                abort();
+            }
+            if (nr > 0) {
+                float topk_check[256];
+                kr_i8_score_rows_avx2(q, 0.25f, rows, scales, pdim, id_r, nr, topk_check);
+                if (memcmp(sc_r, topk_check, nr * sizeof(float)) != 0) {
+                    fprintf(stderr, "FAIL i8_score_rows vs topk bit-match c=%zu\n", c);
+                    abort();
+                }
+            }
+        }
         check_guards(rq, pdim, mis, "i8_q");
         check_guards(rr, nrows * pdim, mis, "i8_r");
         free(rq); free(rr); free(rs); free(ra);
     }
+    double t_dense = now_s() - t0;
 
     /* 2. hamming_batch & hamming_scan_topk */
     for (size_t c = 0; c < per_kernel; c++) {
@@ -308,9 +344,9 @@ int main(void) {
 
         uint32_t dls[128], tfs[128], ids[128];
         float s_r[128], s_a[128];
+        for (size_t i = 0; i < 128; i++) dls[i] = 1 + xr_range(500);
         for (size_t i = 0; i < cnt; i++) {
             ids[i] = (uint32_t)xr_range(128);
-            dls[i] = 1 + xr_range(500);
             tfs[i] = 1 + xr_range(20);
             s_r[i] = s_a[i] = 0.0f;
         }
@@ -352,6 +388,7 @@ int main(void) {
         free(rbuf);
     }
 
-    printf("PASS kat=%zu diff_cases=%zu (10 kernel families x %zu)\n", kat_count, per_kernel * 10, per_kernel);
+    printf("PASS kat=%zu per_kernel=%zu total_diff=%zu dense_s=%.2f elapsed_s=%.2f\n",
+           kat_count, per_kernel, per_kernel * 11, t_dense, now_s() - t_start);
     return 0;
 }

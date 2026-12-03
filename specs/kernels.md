@@ -60,6 +60,22 @@ size_t kr_i8_score_topk(
 - **Top-k tie-break rule:** Best `k` by `score` descending, ties broken by smaller `id`. Because rows are scanned in ascending `id` order, a candidate enters a full min-heap of size `k` **only** when `score > heap_min_score` (strictly greater).
 - Returns `out_count = min(k, allowed_count)`, with `out_ids[0..out_count]` and `out_scores[0..out_count]` sorted by `score` descending, then `id` ascending.
 
+### `kr_i8_score_rows` (Gather Rescore)
+```c
+void kr_i8_score_rows(
+    const int8_t * restrict query,
+    float qscale,
+    const int8_t * restrict rows,
+    const float * restrict row_scales,
+    size_t padded_dim,
+    const uint32_t * restrict row_ids,
+    size_t n_ids,
+    float * restrict out_scores
+);
+```
+- For `i = 0 .. n_ids - 1`, sets `r = row_ids[i]`, computes `dot = i8_dot(query, rows[r], padded_dim)` and `out_scores[i] = (float)dot * (qscale * row_scales[r])` (exact order, `-ffp-contract=off`, bit-identical to `kr_i8_score_topk`).
+- AVX2 path issues `_mm_prefetch` on upcoming gathered rows `row_ids[i + 4]` and `row_scales[row_ids[i + 4]]`.
+
 ### `kr_hamming_batch` & `kr_hamming_scan_topk`
 ```c
 void kr_hamming_batch(

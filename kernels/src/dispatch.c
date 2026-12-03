@@ -8,6 +8,7 @@ static int g_has_sse42 = 0;
 
 static void (*fn_i8_dot_batch)(const int8_t * restrict, const int8_t * restrict, size_t, size_t, int32_t * restrict) = kr_i8_dot_batch_ref;
 static size_t (*fn_i8_score_topk)(const int8_t * restrict, float, const int8_t * restrict, const float * restrict, size_t, size_t, const uint64_t * restrict, size_t, uint32_t * restrict, float * restrict) = kr_i8_score_topk_ref;
+static void (*fn_i8_score_rows)(const int8_t * restrict, float, const int8_t * restrict, const float * restrict, size_t, const uint32_t * restrict, size_t, float * restrict) = kr_i8_score_rows_ref;
 static void (*fn_hamming_batch)(const uint8_t * restrict, const uint8_t * restrict, size_t, size_t, uint32_t * restrict) = kr_hamming_batch_ref;
 static size_t (*fn_hamming_scan_topk)(const uint8_t * restrict, const uint8_t * restrict, size_t, size_t, const uint64_t * restrict, size_t, uint32_t * restrict, uint32_t * restrict) = kr_hamming_scan_topk_ref;
 static float (*fn_f32_dot)(const float * restrict, const float * restrict, size_t) = kr_f32_dot_ref;
@@ -45,6 +46,7 @@ void kr_kernels_init(void) {
         g_active_isa = KR_ISA_AVX2;
         fn_i8_dot_batch = kr_i8_dot_batch_avx2;
         fn_i8_score_topk = kr_i8_score_topk_avx2;
+        fn_i8_score_rows = kr_i8_score_rows_avx2;
         fn_hamming_batch = kr_hamming_batch_avx2;
         fn_hamming_scan_topk = kr_hamming_scan_topk_avx2;
         fn_f32_dot = kr_f32_dot_avx2;
@@ -64,6 +66,7 @@ void kr_kernels_init(void) {
         g_active_isa = KR_ISA_SCALAR;
         fn_i8_dot_batch = kr_i8_dot_batch_ref;
         fn_i8_score_topk = kr_i8_score_topk_ref;
+        fn_i8_score_rows = kr_i8_score_rows_ref;
         fn_hamming_batch = kr_hamming_batch_ref;
         fn_hamming_scan_topk = kr_hamming_scan_topk_ref;
         fn_f32_dot = kr_f32_dot_ref;
@@ -92,6 +95,9 @@ void kr_i8_dot_batch(const int8_t * restrict q, const int8_t * restrict rows, si
 }
 size_t kr_i8_score_topk(const int8_t * restrict q, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t n_rows, size_t padded_dim, const uint64_t * restrict allowed, size_t k, uint32_t * restrict out_ids, float * restrict out_scores) {
     return fn_i8_score_topk(q, qscale, rows, row_scales, n_rows, padded_dim, allowed, k, out_ids, out_scores);
+}
+void kr_i8_score_rows(const int8_t * restrict q, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t padded_dim, const uint32_t * restrict row_ids, size_t n_ids, float * restrict out_scores) {
+    fn_i8_score_rows(q, qscale, rows, row_scales, padded_dim, row_ids, n_ids, out_scores);
 }
 void kr_hamming_batch(const uint8_t * restrict qb, const uint8_t * restrict rb, size_t n_rows, size_t stride, uint32_t * restrict out) {
     fn_hamming_batch(qb, rb, n_rows, stride, out);

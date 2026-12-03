@@ -6,6 +6,7 @@
 /* Scalar reference implementations */
 void kr_i8_dot_batch_ref(const int8_t * restrict query, const int8_t * restrict rows, size_t n_rows, size_t padded_dim, int32_t * restrict out_dots);
 size_t kr_i8_score_topk_ref(const int8_t * restrict query, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t n_rows, size_t padded_dim, const uint64_t * restrict allowed_bitset, size_t k, uint32_t * restrict out_ids, float * restrict out_scores);
+void kr_i8_score_rows_ref(const int8_t * restrict query, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t padded_dim, const uint32_t * restrict row_ids, size_t n_ids, float * restrict out_scores);
 void kr_hamming_batch_ref(const uint8_t * restrict query_bits, const uint8_t * restrict rows_bits, size_t n_rows, size_t row_stride_bytes, uint32_t * restrict out_dists);
 size_t kr_hamming_scan_topk_ref(const uint8_t * restrict query_bits, const uint8_t * restrict rows_bits, size_t n_rows, size_t row_stride_bytes, const uint64_t * restrict allowed_bitset, size_t k, uint32_t * restrict out_ids, uint32_t * restrict out_dists);
 float kr_f32_dot_ref(const float * restrict a, const float * restrict b, size_t len);
@@ -28,6 +29,7 @@ uint32_t kr_crc32c_ref(uint32_t init_crc, const uint8_t * data, size_t len);
 /* AVX2 / SSE4.2 implementations */
 void kr_i8_dot_batch_avx2(const int8_t * restrict query, const int8_t * restrict rows, size_t n_rows, size_t padded_dim, int32_t * restrict out_dots);
 size_t kr_i8_score_topk_avx2(const int8_t * restrict query, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t n_rows, size_t padded_dim, const uint64_t * restrict allowed_bitset, size_t k, uint32_t * restrict out_ids, float * restrict out_scores);
+void kr_i8_score_rows_avx2(const int8_t * restrict query, float qscale, const int8_t * restrict rows, const float * restrict row_scales, size_t padded_dim, const uint32_t * restrict row_ids, size_t n_ids, float * restrict out_scores);
 void kr_hamming_batch_avx2(const uint8_t * restrict query_bits, const uint8_t * restrict rows_bits, size_t n_rows, size_t row_stride_bytes, uint32_t * restrict out_dists);
 size_t kr_hamming_scan_topk_avx2(const uint8_t * restrict query_bits, const uint8_t * restrict rows_bits, size_t n_rows, size_t row_stride_bytes, const uint64_t * restrict allowed_bitset, size_t k, uint32_t * restrict out_ids, uint32_t * restrict out_dists);
 float kr_f32_dot_avx2(const float * restrict a, const float * restrict b, size_t len);

@@ -76,12 +76,24 @@ int main(void) {
         first = 0;
 
         /* i8_score_topk */
-        for (size_t r = 0; r < n_rows && r < 1024; r++) rscales[r] = 0.01f;
+        for (size_t r = 0; r < n_rows; r++) rscales[r] = 0.01f;
         kr_i8_score_topk(query_i8, 0.01f, (const int8_t *)buf_a, rscales, n_rows, 384, NULL, 100, out_ids, out_scores);
         t0 = now_ns(); c0 = rdtsc_now();
         for (size_t r = 0; r < reps; r++) kr_i8_score_topk(query_i8, 0.01f, (const int8_t *)buf_a, rscales, n_rows, 384, NULL, 100, out_ids, out_scores);
         dt = now_ns() - t0; dc = rdtsc_now() - c0;
         print_row("i8_score_topk", ws, bytes / (double)dt, (double)dc / bytes, 0);
+
+        /* i8_score_rows (gather n_gather rows across working set) */
+        size_t n_gather = n_rows < 1024 ? n_rows : 1024;
+        uint32_t g_ids[1024];
+        float g_scores[1024];
+        for (size_t i = 0; i < n_gather; i++) g_ids[i] = (uint32_t)((i * 37U) % n_rows);
+        kr_i8_score_rows(query_i8, 0.01f, (const int8_t *)buf_a, rscales, 384, g_ids, n_gather, g_scores);
+        t0 = now_ns(); c0 = rdtsc_now();
+        for (size_t r = 0; r < reps; r++) kr_i8_score_rows(query_i8, 0.01f, (const int8_t *)buf_a, rscales, 384, g_ids, n_gather, g_scores);
+        dt = now_ns() - t0; dc = rdtsc_now() - c0;
+        double gbytes = (double)n_gather * 384.0 * (double)reps;
+        print_row("i8_score_rows", ws, gbytes / (double)dt, (double)dc / gbytes, 0);
 
         /* hamming_batch (48 B / row -> stride 48) */
         size_t h_rows = ws / 48;
