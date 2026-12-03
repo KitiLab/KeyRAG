@@ -28,6 +28,12 @@ pub enum Isa {
     Avx2 = 1,
 }
 
+#[inline]
+pub fn cast_u8_to_i8(bytes: &[u8]) -> &[i8] {
+    // SAFETY: u8 and i8 have identical size (1 byte) and alignment (1 byte), and all bit patterns are valid.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<i8>(), bytes.len()) }
+}
+
 #[cfg(not(miri))]
 mod ffi {
     use std::sync::Once;
