@@ -1,7 +1,7 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W2a` (`phase1/wp2a-prelude`) — kernel case counts, `i8_score_topk` tuning, `i8_score_rows`
-- **Last Updated (UTC):** `2026-12-03T10:00:00Z`
+- **Current Sub-Milestone:** `W2b` (`phase1/wp2b-lexical`) — analyzer + lexical index + BM25 MaxScore/block-max
+- **Last Updated (UTC):** `2026-12-03T12:12:00Z`
 
 ## Work Package 1 (`foundations`) — COMPLETE
 
@@ -15,8 +15,8 @@
 
 | Sub-Milestone | Branch | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| W2a: prelude | `phase1/wp2a-prelude` | In Progress | Kernel counts, `i8_score_topk` tuning, `i8_score_rows` |
-| W2b: analyzer & lexical | `phase1/wp2b-lexical` | Pending | — |
+| W2a: prelude | `phase1/wp2a-prelude` | Merged (`bbb94fe`) | PR #28 merged |
+| W2b: analyzer & lexical | `phase1/wp2b-lexical` | In Progress | Analyzer 100%/99.9937% vs tantivy, BM25 SciFact 0.6849 / NFCorpus 0.3224 |
 | W2c: dense & D-006 | `phase1/wp2c-dense` | Pending | — |
 | W2d: static encoder | `phase1/wp2d-static-encoder` | Pending | — |
 | W2e: query engine | `phase1/wp2e-engine` | Pending | — |

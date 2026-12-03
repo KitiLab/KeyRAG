@@ -9,6 +9,7 @@ from pathlib import Path
 
 from kr_bench.dataset import DatasetError, load_and_verify_dataset
 from kr_bench.dataset_tools import fetch_dataset, generate_synth_dataset, load_dataset_registry
+from kr_bench.metrics import compute_quality_metrics, parse_trec_run
 from kr_bench.registry import discover_datasets, discover_systems, find_repo_root
 from kr_bench.report import format_markdown_report
 from kr_bench.result import validate_result
@@ -66,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p_rep = sub.add_parser("report", help="Render Markdown table from result directories")
     p_rep.add_argument("result_dirs", nargs="+", type=Path)
+
+    p_score = sub.add_parser("score-run", help="Score a TREC run file against a dataset")
+    p_score.add_argument("dataset")
+    p_score.add_argument("run_file", type=Path)
 
     args = parser.parse_args(argv)
     root = find_repo_root()
@@ -178,6 +183,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.subcmd == "report":
         print(format_markdown_report(args.result_dirs))
+        return 0
+
+    if args.subcmd == "score-run":
+        ds_dir = root / "bench" / "datasets" / args.dataset
+        loaded = load_and_verify_dataset(ds_dir)
+        rankings = parse_trec_run(args.run_file)
+        metrics = compute_quality_metrics(loaded.qrels, rankings, query_ids=loaded.query_ids)
+        print(json.dumps(metrics, indent=2, sort_keys=True))
         return 0
 
     return 2
