@@ -1,2 +1,27 @@
-#![deny(unsafe_code)]
-//! kr-format 占位模块。
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+//! KeyRAG segment format (`KRSEG` v1) reader, writer, Roaring-style bitmaps, CRC32C, and mmap.
+
+pub mod bitmap;
+pub mod crc32c;
+pub mod error;
+pub mod mmap;
+pub mod mmap_views;
+pub mod reader;
+pub mod writer;
+
+pub use bitmap::RoaringBitmap;
+pub use crc32c::crc32c;
+pub use error::FormatError;
+pub use mmap::Mmap;
+pub use reader::{
+    ColumnValue, RawSection, SectionEntry, SegMeta, Segment, SegmentHeader, VecI8Header,
+};
+pub use writer::{ChunkInput, SegmentBuilder};

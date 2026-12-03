@@ -17,6 +17,9 @@ version = "0.0.0"
 [[package]]
 name = "kr-format"
 version = "0.0.0"
+dependencies = [
+ "kr-kernels",
+]
 
 [[package]]
 name = "kr-index"
