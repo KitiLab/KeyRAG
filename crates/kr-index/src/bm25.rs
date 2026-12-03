@@ -355,8 +355,9 @@ fn accumulate_term_scores(
 }
 
 /// Document-at-a-time BM25 search with MaxScore and block-max pruning.
-/// Zero heap allocation when `scratch` was pre-sized for `terms.len()`, `k`, and `reader.num_chunks()`.
-pub fn search_bm25(
+/// Zero heap allocation when `scratch` and `out_hits` were pre-sized.
+#[allow(clippy::too_many_arguments)]
+pub fn search_bm25_into(
     reader: &LexicalReader<'_>,
     stats: &IndexLexicalStats,
     terms: &[&str],
@@ -364,9 +365,11 @@ pub fn search_bm25(
     allowed_bitset: Option<&[u64]>,
     k: usize,
     scratch: &mut LexicalScratch,
-) -> Result<Vec<Bm25Hit>, FormatError> {
+    out_hits: &mut Vec<Bm25Hit>,
+) -> Result<(), FormatError> {
+    out_hits.clear();
     if k == 0 || reader.num_chunks() == 0 || terms.is_empty() || stats.avgdl <= 0.0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
 
     // Populate doc_lens cache in scratch without allocating if capacity suffices
@@ -418,12 +421,12 @@ pub fn search_bm25(
     }
 
     if n_active == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
 
     // Sort active cursors by term_max_score ascending for MaxScore
     if let Some(active) = scratch.cursors.get_mut(..n_active) {
-        active.sort_by(|a, b| a.term_max_score.total_cmp(&b.term_max_score));
+        active.sort_unstable_by(|a, b| a.term_max_score.total_cmp(&b.term_max_score));
     }
 
     let mut acc = 0.0f32;
@@ -593,10 +596,34 @@ pub fn search_bm25(
         }
     }
 
-    scratch.heap.sort_by(|a, b| {
+    scratch.heap.sort_unstable_by(|a, b| {
         b.score
             .total_cmp(&a.score)
             .then_with(|| a.doc_id.cmp(&b.doc_id))
     });
-    Ok(scratch.heap.clone())
+    out_hits.extend_from_slice(&scratch.heap);
+    Ok(())
+}
+
+pub fn search_bm25(
+    reader: &LexicalReader<'_>,
+    stats: &IndexLexicalStats,
+    terms: &[&str],
+    term_dfs: &[u64],
+    allowed_bitset: Option<&[u64]>,
+    k: usize,
+    scratch: &mut LexicalScratch,
+) -> Result<Vec<Bm25Hit>, FormatError> {
+    let mut out = Vec::with_capacity(k);
+    search_bm25_into(
+        reader,
+        stats,
+        terms,
+        term_dfs,
+        allowed_bitset,
+        k,
+        scratch,
+        &mut out,
+    )?;
+    Ok(out)
 }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -207,7 +208,7 @@ pub struct DenseView<'a> {
     pub dim: usize,
     pub padded_dim: usize,
     pub n_rows: usize,
-    pub scales: Vec<f32>,
+    pub scales: Cow<'a, [f32]>,
     pub rows_i8: &'a [i8],
     pub bin_stride: usize,
     pub bin_rows: &'a [u8],
@@ -215,6 +216,20 @@ pub struct DenseView<'a> {
 
 impl<'a> DenseView<'a> {
     pub fn from_segment(seg: &'a Segment) -> Result<Self, FormatError> {
+        Self::from_segment_inner(seg, None)
+    }
+
+    pub fn from_segment_with_scales(
+        seg: &'a Segment,
+        scales: &'a [f32],
+    ) -> Result<Self, FormatError> {
+        Self::from_segment_inner(seg, Some(scales))
+    }
+
+    fn from_segment_inner(
+        seg: &'a Segment,
+        pre_scales: Option<&'a [f32]>,
+    ) -> Result<Self, FormatError> {
         if seg.num_chunks() == 0 && seg.raw_section(SEC_VEC_I8).is_none() {
             let dim = seg.seg_meta()?.map_or(64, |m| m.dimension.max(1) as usize);
             let padded_dim = dim.div_ceil(64) * 64;
@@ -223,7 +238,7 @@ impl<'a> DenseView<'a> {
                 dim,
                 padded_dim,
                 n_rows: 0,
-                scales: Vec::new(),
+                scales: Cow::Borrowed(&[]),
                 rows_i8: &[],
                 bin_stride,
                 bin_rows: &[],
@@ -250,14 +265,24 @@ impl<'a> DenseView<'a> {
         let scales_end = scales_start
             .checked_add(scales_bytes)
             .ok_or(FormatError::SectionMalformed("scales end overflow"))?;
-        let scales_slice = sec8
-            .bytes
-            .get(scales_start..scales_end)
-            .ok_or(FormatError::SectionMalformed("VEC_I8 scales truncated"))?;
-        let mut scales = Vec::with_capacity(n_rows);
-        for &arr in scales_slice.as_chunks::<4>().0 {
-            scales.push(f32::from_le_bytes(arr));
-        }
+
+        let scales = match pre_scales {
+            Some(s) => Cow::Borrowed(
+                s.get(..n_rows)
+                    .ok_or(FormatError::SectionMalformed("pre_scales too short"))?,
+            ),
+            None => {
+                let scales_slice = sec8
+                    .bytes
+                    .get(scales_start..scales_end)
+                    .ok_or(FormatError::SectionMalformed("VEC_I8 scales truncated"))?;
+                let mut v = Vec::with_capacity(n_rows);
+                for &arr in scales_slice.as_chunks::<4>().0 {
+                    v.push(f32::from_le_bytes(arr));
+                }
+                Cow::Owned(v)
+            }
+        };
 
         let vecs_bytes = n_rows
             .checked_mul(padded_dim)
@@ -369,17 +394,19 @@ impl DenseScratch {
     }
 }
 
-/// Candidate A: Exact int8 flat scan (`kr_i8_score_topk`).
-pub fn search_exact(
+/// Candidate A: Exact int8 flat scan (`kr_i8_score_topk`) into `out_hits` with zero allocation.
+pub fn search_exact_into(
     dense: &DenseView<'_>,
     q_i8: &[i8],
     qscale: f32,
     allowed_bitset: Option<&[u64]>,
     k: usize,
     scratch: &mut DenseScratch,
-) -> Vec<DenseHit> {
+    out_hits: &mut Vec<DenseHit>,
+) {
+    out_hits.clear();
     if k == 0 || dense.n_rows == 0 {
-        return Vec::new();
+        return;
     }
     scratch.ensure_cands(k);
     let cnt = {
@@ -432,23 +459,33 @@ pub fn search_exact(
                     }
                 }
             }
-            let mut v: Vec<DenseHit> = heap
-                .into_iter()
-                .map(|c| DenseHit {
+            for c in heap {
+                out_hits.push(DenseHit {
                     doc_id: c.doc_id,
                     score: c.score,
-                })
-                .collect();
-            v.sort_by(hit_cmp_desc);
-            return v;
+                });
+            }
+            out_hits.sort_by(hit_cmp_desc);
+            return;
         }
     };
-    let mut hits = Vec::with_capacity(cnt);
     for i in 0..cnt {
         if let (Some(&doc_id), Some(&score)) = (scratch.out_ids.get(i), scratch.out_scores.get(i)) {
-            hits.push(DenseHit { doc_id, score });
+            out_hits.push(DenseHit { doc_id, score });
         }
     }
+}
+
+pub fn search_exact(
+    dense: &DenseView<'_>,
+    q_i8: &[i8],
+    qscale: f32,
+    allowed_bitset: Option<&[u64]>,
+    k: usize,
+    scratch: &mut DenseScratch,
+) -> Vec<DenseHit> {
+    let mut hits = Vec::with_capacity(k);
+    search_exact_into(dense, q_i8, qscale, allowed_bitset, k, scratch, &mut hits);
     hits
 }
 

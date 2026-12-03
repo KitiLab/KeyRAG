@@ -13,6 +13,12 @@ version = "0.0.0"
 [[package]]
 name = "kr-engine"
 version = "0.0.0"
+dependencies = [
+ "kr-format",
+ "kr-index",
+ "kr-kernels",
+ "kr-models",
+]
 
 [[package]]
 name = "kr-format"

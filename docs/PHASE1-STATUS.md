@@ -1,7 +1,7 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W2d` (`phase1/wp2d-static-encoder`) — `.krm` v1, WordPiece, `StaticEmbedder`, distillation
-- **Last Updated (UTC):** `2026-12-03T13:12:00Z`
+- **Current Sub-Milestone:** `W2e` (`phase1/wp2e-engine`) — query engine, zero-alloc scratch, trace ring, G1 parity (WP2 complete on merge)
+- **Last Updated (UTC):** `2026-12-03T13:33:00Z`
 
 ## Work Package 1 (`foundations`) — COMPLETE
 
@@ -18,7 +18,8 @@
 | W2a: prelude | `phase1/wp2a-prelude` | Merged (`bbb94fe`) | PR #28 merged |
 | W2b: analyzer & lexical | `phase1/wp2b-lexical` | Merged (`12d0ca9`) | PR #29 merged |
 | W2c: dense & D-006 | `phase1/wp2c-dense` | Merged (`ad2c354`) | PR #30 merged |
-| W2d: static encoder | `phase1/wp2d-static-encoder` | In Progress | WordPiece 100%, V3 distilled (`7.14 us` / `2.43 us`) |
+| W2d: static encoder | `phase1/wp2d-static-encoder` | Merged (`0f2ff59`) | PR #31 merged |
+| W2e: query engine | `phase1/wp2e-engine` | In Progress | Zero-alloc query path, 100k perm suite, G1 PASS (SciFact 0.7300, NFCorpus 0.3635) |
 | W2c: dense & D-006 | `phase1/wp2c-dense` | Pending | — |
 | W2d: static encoder | `phase1/wp2d-static-encoder` | Pending | — |
 | W2e: query engine | `phase1/wp2e-engine` | Pending | — |

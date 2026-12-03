@@ -1,0 +1,452 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use kr_engine::{Engine, Filter, QueryError, QueryHit, QueryScratch, QuerySpec, SearchMode};
+use kr_format::{ChunkInput, ColumnValue, Segment, SegmentBuilder};
+use kr_index::lexical::LexicalBuilder;
+
+#[cfg(not(miri))]
+struct CountingAlloc;
+
+#[cfg(not(miri))]
+thread_local! {
+    static COUNTING_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(not(miri))]
+static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(not(miri))]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let count_it = COUNTING_THREAD.try_with(|c| c.get()).unwrap_or(false);
+        if count_it {
+            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[cfg(not(miri))]
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+struct Xr64(u64);
+impl Xr64 {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn range(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() as usize) % n
+        }
+    }
+    fn next_f32(&mut self) -> f32 {
+        ((self.next() >> 40) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0
+    }
+}
+
+#[derive(Clone)]
+struct SynthDoc {
+    ext_id: String,
+    text: String,
+    tokens: Vec<String>,
+    vec: Vec<f32>,
+    groups: Vec<u64>,
+    is_public: bool,
+    tombstoned: bool,
+    rank_val: i64,
+    cat_val: String,
+}
+
+fn build_segment_from_docs(docs: &[SynthDoc], dim: usize) -> Segment {
+    let mut sb = SegmentBuilder::new(dim).fixed_time(1).fixed_id(1);
+    let mut lb = LexicalBuilder::default();
+    for (i, d) in docs.iter().enumerate() {
+        lb.add_chunk_tokens(i as u32, &d.tokens).unwrap();
+        let cols = [
+            ("rank", ColumnValue::I64(d.rank_val)),
+            ("cat", ColumnValue::Categorical(d.cat_val.clone())),
+        ];
+        sb.add_chunk(ChunkInput {
+            external_id: &d.ext_id,
+            title: None,
+            text: &d.text,
+            vector: Some(&d.vec),
+            group_ids: &d.groups,
+            is_public: d.is_public,
+            tombstoned: d.tombstoned,
+            columns: &cols,
+            token_count: d.tokens.len() as u32,
+        })
+        .unwrap();
+    }
+    lb.write_into_segment_builder(&mut sb).unwrap();
+    let bytes = sb.build_to_vec().unwrap();
+    Segment::from_bytes(&bytes).unwrap()
+}
+
+fn gen_docs(rng: &mut Xr64, n: usize, dim: usize) -> Vec<SynthDoc> {
+    let cats = ["alpha", "beta", "gamma"];
+    (0..n)
+        .map(|i| {
+            let ntok = 1 + rng.range(8);
+            let tokens: Vec<String> = (0..ntok).map(|_| format!("w{}", rng.range(10))).collect();
+            let text = tokens.join(" ");
+            let mut vec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+            let norm = vec.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+            for x in &mut vec {
+                *x /= norm;
+            }
+            let ng = rng.range(3);
+            let mut groups: Vec<u64> = (0..ng).map(|_| 1 + rng.range(6) as u64).collect();
+            groups.sort_unstable();
+            groups.dedup();
+            SynthDoc {
+                ext_id: format!("doc-{i:04}"),
+                text,
+                tokens,
+                vec,
+                groups,
+                is_public: rng.range(5) == 0,
+                tombstoned: rng.range(10) == 0,
+                rank_val: rng.range(100) as i64,
+                cat_val: cats[rng.range(cats.len())].to_string(),
+            }
+        })
+        .collect()
+}
+
+fn brute_force_query(docs: &[SynthDoc], spec: &QuerySpec<'_>, dim: usize) -> Vec<(String, f32)> {
+    let n_docs = docs.len() as f64;
+    let total_toks: usize = docs.iter().map(|d| d.tokens.len()).sum();
+    let avgdl = (total_toks as f64) / (n_docs.max(1.0));
+    let k1 = 1.2f32;
+    let b = 0.75f32;
+    let c0 = k1 * (1.0 - b);
+    let c1 = if avgdl > 0.0 {
+        (f64::from(k1) * f64::from(b) / avgdl) as f32
+    } else {
+        0.0
+    };
+
+    let allowed: Vec<bool> = docs
+        .iter()
+        .map(|d| {
+            if d.tombstoned {
+                return false;
+            }
+            if let Some(p) = spec.principal {
+                if !d.is_public && !d.groups.iter().any(|g| p.contains(g)) {
+                    return false;
+                }
+            }
+            for f in spec.filters {
+                match f {
+                    Filter::I64Eq { value, .. } if d.rank_val != *value => return false,
+                    Filter::I64Range { min, max, .. } if d.rank_val < *min || d.rank_val > *max => {
+                        return false
+                    }
+                    Filter::CategoricalEq { value, .. } if d.cat_val != *value => return false,
+                    _ => {}
+                }
+            }
+            true
+        })
+        .collect();
+
+    let mut lex_cands: Vec<(usize, f32)> = Vec::new();
+    if matches!(spec.mode, SearchMode::Hybrid | SearchMode::Lexical) && !spec.text.is_empty() {
+        let qtoks = kr_models::analyzer::analyze_to_vec(spec.text);
+        let mut qmerged: BTreeMap<String, usize> = BTreeMap::new();
+        for t in qtoks {
+            *qmerged.entry(t).or_insert(0) += 1;
+        }
+        let mut dfs: BTreeMap<String, usize> = BTreeMap::new();
+        for qt in qmerged.keys() {
+            let df = docs
+                .iter()
+                .filter(|d| d.tokens.iter().any(|t| t == qt))
+                .count();
+            dfs.insert(qt.clone(), df);
+        }
+        for (idx, d) in docs.iter().enumerate() {
+            if !allowed[idx] {
+                continue;
+            }
+            let mut sc = 0.0f64;
+            let mut hit = false;
+            for (qt, &qtf) in &qmerged {
+                let df = dfs[qt];
+                if df == 0 {
+                    continue;
+                }
+                let tf = d.tokens.iter().filter(|t| *t == qt).count();
+                if tf > 0 {
+                    let idf = (1.0 + (n_docs - df as f64 + 0.5) / (df as f64 + 0.5)).ln() as f32;
+                    let w = (qtf as f32) * idf * (k1 + 1.0);
+                    let tf_f = tf as f32;
+                    let dl_f = d.tokens.len() as f32;
+                    sc += f64::from(w * tf_f / (tf_f + c0 + c1 * dl_f));
+                    hit = true;
+                }
+            }
+            if hit {
+                lex_cands.push((idx, sc as f32));
+            }
+        }
+        lex_cands.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        lex_cands.truncate(spec.lexical_candidates.max(spec.k));
+    }
+
+    let mut dense_cands: Vec<(usize, f32)> = Vec::new();
+    if matches!(spec.mode, SearchMode::Hybrid | SearchMode::Dense) {
+        if let Some(qv) = spec.query_vector {
+            let mut qi8 = vec![0i8; dim];
+            let qscale = kr_index::dense::quantize_query_i8(qv, dim, &mut qi8);
+            for (idx, d) in docs.iter().enumerate() {
+                if !allowed[idx] {
+                    continue;
+                }
+                let mut di8 = vec![0i8; dim];
+                let dscale = kr_index::dense::quantize_query_i8(&d.vec, dim, &mut di8);
+                let dot: i32 = qi8
+                    .iter()
+                    .zip(di8.iter())
+                    .map(|(&a, &b)| i32::from(a) * i32::from(b))
+                    .sum();
+                dense_cands.push((idx, (dot as f32) * (qscale * dscale)));
+            }
+            dense_cands.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            dense_cands.truncate(spec.dense_candidates.max(spec.k));
+        }
+    }
+
+    let mut rrf: BTreeMap<usize, f32> = BTreeMap::new();
+    for (r, &(idx, _)) in lex_cands.iter().enumerate() {
+        *rrf.entry(idx).or_insert(0.0) += 1.0 / (60.0 + (r + 1) as f32);
+    }
+    for (r, &(idx, _)) in dense_cands.iter().enumerate() {
+        *rrf.entry(idx).or_insert(0.0) += 1.0 / (60.0 + (r + 1) as f32);
+    }
+    let mut fused: Vec<(usize, f32)> = rrf.into_iter().collect();
+    fused.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    fused.truncate(spec.k);
+    fused
+        .into_iter()
+        .map(|(i, s)| (docs[i].ext_id.clone(), s))
+        .collect()
+}
+
+#[test]
+fn test_engine_differential_500_random_indexes() {
+    let n_iters = if cfg!(miri) { 5 } else { 500 };
+    let mut rng = Xr64(0xDEAD_BEEF_1122_3344);
+    let dim = 64usize;
+
+    for it in 0..n_iters {
+        let n = if it == 0 {
+            0
+        } else {
+            1 + rng.range(if cfg!(miri) { 20 } else { 120 })
+        };
+        let docs = gen_docs(&mut rng, n, dim);
+        let seg = build_segment_from_docs(&docs, dim);
+        let engine = Engine::new(vec![seg], true).unwrap();
+        let mut scratch = QueryScratch::for_engine(&engine);
+
+        let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+        let qtext = if it % 7 == 0 { "" } else { "w0 w1 w99" };
+        let mode = match it % 3 {
+            0 => SearchMode::Hybrid,
+            1 => SearchMode::Lexical,
+            _ => SearchMode::Dense,
+        };
+        let principal_groups = [1u64, 3u64];
+        let principal = if (it & 1) == 0 {
+            Some(&principal_groups[..])
+        } else {
+            None
+        };
+        let filters = match it % 4 {
+            1 => vec![Filter::CategoricalEq {
+                column: "cat".into(),
+                value: "alpha".into(),
+            }],
+            2 => vec![Filter::I64Range {
+                column: "rank".into(),
+                min: 20,
+                max: 70,
+            }],
+            3 => vec![Filter::I64Eq {
+                column: "rank".into(),
+                value: 42,
+            }],
+            _ => vec![],
+        };
+        let k = 1 + rng.range(25);
+        let spec = QuerySpec {
+            text: qtext,
+            query_vector: Some(&qvec),
+            filters: &filters,
+            principal,
+            k,
+            mode,
+            lexical_candidates: 100,
+            dense_candidates: 100,
+        };
+        let mut out = vec![QueryHit::with_capacity(32); k];
+        let got_n = engine.query(&spec, &mut scratch, &mut out).unwrap();
+        let exp = brute_force_query(&docs, &spec, dim);
+
+        assert_eq!(got_n, exp.len(), "iter {it} len mismatch");
+        for (i, (g, (eid, es))) in out[..got_n].iter().zip(exp.iter()).enumerate() {
+            assert_eq!(&g.external_id, eid, "iter {it} pos {i} id mismatch");
+            assert!((g.score - *es).abs() < 1e-5, "iter {it} score mismatch");
+        }
+    }
+}
+
+#[test]
+fn test_permission_suite_100k_queries() {
+    let n_queries = if cfg!(miri) { 500 } else { 100_000 };
+    let mut rng = Xr64(0x9876_5432_10FE_DCBA);
+    let dim = 64usize;
+    let docs = gen_docs(&mut rng, 128, dim);
+    let seg = build_segment_from_docs(&docs, dim);
+    let engine = Engine::new(vec![seg], false).unwrap();
+    let mut scratch = QueryScratch::for_engine(&engine);
+    let mut out = vec![QueryHit::with_capacity(32); 20];
+    let qvec = vec![0.5f32; dim];
+
+    // Principal None rejected when open_mode = false
+    let bad = engine.query(
+        &QuerySpec {
+            text: "w0",
+            query_vector: Some(&qvec),
+            principal: None,
+            k: 5,
+            ..Default::default()
+        },
+        &mut scratch,
+        &mut out,
+    );
+    assert!(matches!(bad, Err(QueryError::MissingPrincipal)));
+
+    for _ in 0..n_queries {
+        let g1 = (1 + rng.range(8)) as u64;
+        let g2 = (1 + rng.range(8)) as u64;
+        let p = [g1, g2];
+        let spec = QuerySpec {
+            text: "w0 w1",
+            query_vector: Some(&qvec),
+            principal: Some(&p),
+            k: 20,
+            mode: SearchMode::Hybrid,
+            ..Default::default()
+        };
+        let cnt = engine.query(&spec, &mut scratch, &mut out).unwrap();
+        for h in &out[..cnt] {
+            let d = &docs[h.local_id as usize];
+            assert!(!d.tombstoned, "tombstoned doc returned");
+            assert!(
+                d.is_public || d.groups.iter().any(|g| p.contains(g)),
+                "unauthorized doc returned: {:?}",
+                d.groups
+            );
+        }
+    }
+}
+
+#[test]
+fn test_multi_segment_equivalence_and_edge_cases() {
+    let mut rng = Xr64(0xAAAA_BBBB_CCCC_DDDD);
+    let dim = 64usize;
+    let docs = gen_docs(&mut rng, 100, dim);
+
+    let single = build_segment_from_docs(&docs, dim);
+    let eng1 = Engine::new(vec![single], true).unwrap();
+
+    let mut segs5 = Vec::new();
+    for chunk in docs.chunks(20) {
+        segs5.push(build_segment_from_docs(chunk, dim));
+    }
+    let eng5 = Engine::new(segs5, true).unwrap();
+
+    let mut s1 = QueryScratch::for_engine(&eng1);
+    let mut s5 = QueryScratch::for_engine(&eng5);
+    let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+    let spec = QuerySpec {
+        text: "w0 w2 w3",
+        query_vector: Some(&qvec),
+        principal: None,
+        k: 50,
+        mode: SearchMode::Hybrid,
+        ..Default::default()
+    };
+    let mut o1 = vec![QueryHit::with_capacity(32); 50];
+    let mut o5 = vec![QueryHit::with_capacity(32); 50];
+    let n1 = eng1.query(&spec, &mut s1, &mut o1).unwrap();
+    let n5 = eng5.query(&spec, &mut s5, &mut o5).unwrap();
+    assert_eq!(n1, n5);
+    for (a, b) in o1[..n1].iter().zip(o5[..n5].iter()) {
+        assert_eq!(a.external_id, b.external_id);
+        assert!((a.score - b.score).abs() < 1e-5);
+    }
+
+    // BufferTooSmall returns required size
+    let mut tiny = vec![QueryHit::with_capacity(32); 1];
+    let err = eng1.query(&spec, &mut s1, &mut tiny);
+    assert!(matches!(err, Err(QueryError::BufferTooSmall { required }) if required == n1));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn test_zero_heap_allocations_on_query_hot_path() {
+    let mut rng = Xr64(0x5555_6666_7777_8888);
+    let dim = 64usize;
+    let docs = gen_docs(&mut rng, 200, dim);
+    let seg = build_segment_from_docs(&docs, dim);
+    let engine = Engine::new(vec![seg], false).unwrap();
+    let mut scratch = QueryScratch::for_engine(&engine);
+    let mut out = vec![QueryHit::with_capacity(64); 20];
+    let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+    let flts = [Filter::CategoricalEq {
+        column: "cat".into(),
+        value: "alpha".into(),
+    }];
+    let spec = QuerySpec {
+        text: "w0 w1 w2",
+        query_vector: Some(&qvec),
+        filters: &flts,
+        principal: Some(&[1, 2]),
+        k: 20,
+        mode: SearchMode::Hybrid,
+        ..Default::default()
+    };
+
+    // Warmup (also initializes TLS before counting)
+    let _ = engine.query(&spec, &mut scratch, &mut out).unwrap();
+
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    COUNTING_THREAD.with(|c| c.set(true));
+    for _ in 0..100 {
+        let _ = engine.query(&spec, &mut scratch, &mut out).unwrap();
+    }
+    COUNTING_THREAD.with(|c| c.set(false));
+    let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
+    assert_eq!(
+        allocs, 0,
+        "expected 0 heap allocations on hot query path, got {allocs}"
+    );
+}

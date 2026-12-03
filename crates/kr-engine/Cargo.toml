@@ -3,3 +3,9 @@ name = "kr-engine"
 version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
+
+[dependencies]
+kr-format = { path = "../kr-format" }
+kr-index = { path = "../kr-index" }
+kr-kernels = { path = "../kr-kernels" }
+kr-models = { path = "../kr-models" }

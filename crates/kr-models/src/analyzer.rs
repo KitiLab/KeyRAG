@@ -1,5 +1,75 @@
 use std::borrow::Cow;
 
+pub struct AnalyzerScratch {
+    pub tokens: Vec<String>,
+    chars: Vec<char>,
+    lower_buf: String,
+    stem_buf: String,
+}
+
+impl Default for AnalyzerScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AnalyzerScratch {
+    pub fn new() -> Self {
+        Self {
+            tokens: (0..256).map(|_| String::with_capacity(32)).collect(),
+            chars: Vec::with_capacity(64),
+            lower_buf: String::with_capacity(64),
+            stem_buf: String::with_capacity(64),
+        }
+    }
+}
+
+/// Zero-allocation analysis into `scratch.tokens[..count]`. Returns `count`.
+pub fn analyze_into_scratch(input: &str, scratch: &mut AnalyzerScratch) -> usize {
+    let mut count = 0usize;
+    let mut start: Option<usize> = None;
+    for (idx, ch) in input.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            if push_token_scratch(&input[s..idx], scratch, count) {
+                count += 1;
+            }
+        }
+    }
+    if let Some(s) = start {
+        if push_token_scratch(&input[s..], scratch, count) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn push_token_scratch(raw: &str, scratch: &mut AnalyzerScratch, idx: usize) -> bool {
+    if raw.len() >= 40 {
+        return false;
+    }
+    scratch.lower_buf.clear();
+    for ch in raw.chars() {
+        for lc in ch.to_lowercase() {
+            scratch.lower_buf.push(lc);
+        }
+    }
+    porter2_stem_into(
+        &scratch.lower_buf,
+        &mut scratch.chars,
+        &mut scratch.stem_buf,
+    );
+    if idx >= scratch.tokens.len() {
+        scratch.tokens.push(String::with_capacity(32));
+    }
+    scratch.tokens[idx].clear();
+    scratch.tokens[idx].push_str(&scratch.stem_buf);
+    true
+}
+
 pub fn analyze_to_vec(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     analyze_str(input, &mut out);
@@ -134,26 +204,70 @@ fn find_r1_r2(w: &[char]) -> (usize, usize) {
 
 /// Snowball English (Porter2) stemmer.
 pub fn porter2_stem(word: &str) -> String {
-    let mut w: Vec<char> = word.chars().collect();
+    let mut chars = Vec::with_capacity(word.len());
+    let mut out = String::with_capacity(word.len());
+    porter2_stem_into(word, &mut chars, &mut out);
+    out
+}
+
+pub fn porter2_stem_into(word: &str, w: &mut Vec<char>, out: &mut String) {
+    out.clear();
+    w.clear();
+    w.extend(word.chars());
     if w.len() <= 2 {
-        return word.to_string();
+        out.push_str(word);
+        return;
     }
 
     // Special words
     match word {
-        "skis" => return "ski".to_string(),
-        "skies" => return "sky".to_string(),
-        "dying" => return "die".to_string(),
-        "lying" => return "lie".to_string(),
-        "tying" => return "tie".to_string(),
-        "idly" => return "idl".to_string(),
-        "gently" => return "gentl".to_string(),
-        "ugly" => return "ugli".to_string(),
-        "early" => return "earli".to_string(),
-        "only" => return "onli".to_string(),
-        "singly" => return "singl".to_string(),
+        "skis" => {
+            out.push_str("ski");
+            return;
+        }
+        "skies" => {
+            out.push_str("sky");
+            return;
+        }
+        "dying" => {
+            out.push_str("die");
+            return;
+        }
+        "lying" => {
+            out.push_str("lie");
+            return;
+        }
+        "tying" => {
+            out.push_str("tie");
+            return;
+        }
+        "idly" => {
+            out.push_str("idl");
+            return;
+        }
+        "gently" => {
+            out.push_str("gentl");
+            return;
+        }
+        "ugly" => {
+            out.push_str("ugli");
+            return;
+        }
+        "early" => {
+            out.push_str("earli");
+            return;
+        }
+        "only" => {
+            out.push_str("onli");
+            return;
+        }
+        "singly" => {
+            out.push_str("singl");
+            return;
+        }
         "sky" | "news" | "howe" | "atlas" | "cosmos" | "bias" | "andes" => {
-            return word.to_string();
+            out.push_str(word);
+            return;
         }
         _ => {}
     }
@@ -163,7 +277,10 @@ pub fn porter2_stem(word: &str) -> String {
         w.remove(0);
     }
     if w.len() <= 2 {
-        return w.into_iter().collect();
+        for &c in w.iter() {
+            out.push(c);
+        }
+        return;
     }
 
     // Mark consonant y as Y
@@ -176,30 +293,30 @@ pub fn porter2_stem(word: &str) -> String {
         }
     }
 
-    let (r1, r2) = find_r1_r2(&w);
+    let (r1, r2) = find_r1_r2(w);
 
     // Step 0
-    if ends_with_chars(&w, "'s'") {
+    if ends_with_chars(w, "'s'") {
         w.truncate(w.len() - 3);
-    } else if ends_with_chars(&w, "'s") {
+    } else if ends_with_chars(w, "'s") {
         w.truncate(w.len() - 2);
-    } else if ends_with_chars(&w, "'") {
+    } else if ends_with_chars(w, "'") {
         w.truncate(w.len() - 1);
     }
 
     // Step 1a
-    if ends_with_chars(&w, "sses") {
+    if ends_with_chars(w, "sses") {
         w.truncate(w.len() - 2);
-    } else if ends_with_chars(&w, "ied") || ends_with_chars(&w, "ies") {
+    } else if ends_with_chars(w, "ied") || ends_with_chars(w, "ies") {
         let len = w.len();
         if len > 4 {
             w.truncate(len - 2);
         } else {
             w.truncate(len - 1);
         }
-    } else if ends_with_chars(&w, "us") || ends_with_chars(&w, "ss") {
+    } else if ends_with_chars(w, "us") || ends_with_chars(w, "ss") {
         // do nothing
-    } else if ends_with_chars(&w, "s") && w.len() >= 3 {
+    } else if ends_with_chars(w, "s") && w.len() >= 3 {
         let has_vowel = w[..w.len() - 2].iter().any(|&c| is_vowel(c));
         if has_vowel {
             w.pop();
@@ -212,34 +329,37 @@ pub fn porter2_stem(word: &str) -> String {
         "evening",
     ]
     .iter()
-    .any(|&s| eq_chars(&w, s))
+    .any(|&s| eq_chars(w, s))
     {
-        for c in &mut w {
+        for c in w.iter_mut() {
             if *c == 'Y' {
                 *c = 'y';
             }
         }
-        return w.into_iter().collect();
+        for &c in w.iter() {
+            out.push(c);
+        }
+        return;
     }
 
     // Step 1b
     let mut step1b_deleted = false;
-    if ends_with_chars(&w, "eedly") {
+    if ends_with_chars(w, "eedly") {
         if w.len() - 5 >= r1 {
             w.truncate(w.len() - 3);
         }
-    } else if ends_with_chars(&w, "eed") {
+    } else if ends_with_chars(w, "eed") {
         if w.len() - 3 >= r1 {
             w.truncate(w.len() - 1);
         }
     } else {
-        let suf_len = if ends_with_chars(&w, "ingly") {
+        let suf_len = if ends_with_chars(w, "ingly") {
             5
-        } else if ends_with_chars(&w, "edly") {
+        } else if ends_with_chars(w, "edly") {
             4
-        } else if ends_with_chars(&w, "ing") {
+        } else if ends_with_chars(w, "ing") {
             3
-        } else if ends_with_chars(&w, "ed") {
+        } else if ends_with_chars(w, "ed") {
             2
         } else {
             0
@@ -251,11 +371,11 @@ pub fn porter2_stem(word: &str) -> String {
     }
 
     if step1b_deleted {
-        if ends_with_chars(&w, "at") || ends_with_chars(&w, "bl") || ends_with_chars(&w, "iz") {
+        if ends_with_chars(w, "at") || ends_with_chars(w, "bl") || ends_with_chars(w, "iz") {
             w.push('e');
-        } else if is_double(&w) {
+        } else if is_double(w) {
             w.pop();
-        } else if is_short_word(&w, r1) {
+        } else if is_short_word(w, r1) {
             w.push('e');
         }
     }
@@ -294,7 +414,7 @@ pub fn porter2_stem(word: &str) -> String {
         ("li", ""),
     ];
     for &(suf, rep) in STEP2 {
-        if ends_with_chars(&w, suf) {
+        if ends_with_chars(w, suf) {
             let base = w.len() - suf.len();
             if base >= r1 {
                 if suf == "ogi" {
@@ -328,7 +448,7 @@ pub fn porter2_stem(word: &str) -> String {
         ("ful", "", false),
     ];
     for &(suf, rep, need_r2) in STEP3 {
-        if ends_with_chars(&w, suf) {
+        if ends_with_chars(w, suf) {
             let base = w.len() - suf.len();
             let region = if need_r2 { r2 } else { r1 };
             if base >= region {
@@ -345,7 +465,7 @@ pub fn porter2_stem(word: &str) -> String {
         "ive", "ize", "ion", "ist", "al", "er", "ic",
     ];
     for &suf in STEP4 {
-        if ends_with_chars(&w, suf) {
+        if ends_with_chars(w, suf) {
             let base = w.len() - suf.len();
             if base >= r2 {
                 if suf == "ion" {
@@ -365,25 +485,27 @@ pub fn porter2_stem(word: &str) -> String {
     }
 
     // Step 5
-    if ends_with_chars(&w, "e") {
+    if ends_with_chars(w, "e") {
         let base = w.len() - 1;
         if base >= r2 || (base >= r1 && !is_short_word(&w[..base], r1)) {
             w.pop();
         }
-    } else if ends_with_chars(&w, "l") {
+    } else if ends_with_chars(w, "l") {
         let base = w.len() - 1;
         if base >= r2 && base > 0 && w[base - 1] == 'l' {
             w.pop();
         }
     }
 
-    for c in &mut w {
+    for c in w.iter_mut() {
         if *c == 'Y' {
             *c = 'y';
         }
     }
 
-    w.into_iter().collect()
+    for &c in w.iter() {
+        out.push(c);
+    }
 }
 
 #[cfg(test)]

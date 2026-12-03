@@ -1,2 +1,901 @@
 #![forbid(unsafe_code)]
-//! kr-engine 占位模块。
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+pub mod trace;
+
+use std::collections::HashMap;
+use std::fmt;
+
+use kr_format::{FormatError, RoaringBitmap, Segment};
+use kr_index::bm25::{search_bm25_into, Bm25Hit, LexicalScratch};
+use kr_index::dense::{
+    quantize_query_i8, search_exact_into, DenseHit, DenseScratch, DenseView, SEC_VEC_I8,
+};
+use kr_index::lexical::{IndexLexicalStats, LexicalReader, SEC_DICT};
+use kr_models::analyzer::{analyze_into_scratch, AnalyzerScratch};
+
+pub use trace::{TraceEvent, TraceRing, TraceStage};
+
+const SEC_PERMS: u32 = 11;
+const SEC_COLUMNS: u32 = 12;
+const RRF_K: f32 = 60.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMode {
+    Hybrid,
+    Lexical,
+    Dense,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filter {
+    I64Eq { column: String, value: i64 },
+    I64Range { column: String, min: i64, max: i64 },
+    CategoricalEq { column: String, value: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct QuerySpec<'a> {
+    pub text: &'a str,
+    pub query_vector: Option<&'a [f32]>,
+    pub filters: &'a [Filter],
+    pub principal: Option<&'a [u64]>,
+    pub k: usize,
+    pub mode: SearchMode,
+    pub lexical_candidates: usize,
+    pub dense_candidates: usize,
+}
+
+impl<'a> Default for QuerySpec<'a> {
+    fn default() -> Self {
+        Self {
+            text: "",
+            query_vector: None,
+            filters: &[],
+            principal: None,
+            k: 10,
+            mode: SearchMode::Hybrid,
+            lexical_candidates: 100,
+            dense_candidates: 100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QueryHit {
+    pub external_id: String,
+    pub segment_idx: usize,
+    pub local_id: u32,
+    pub score: f32,
+    pub lexical_rank: u32,
+    pub dense_rank: u32,
+}
+
+impl QueryHit {
+    pub fn with_capacity(id_cap: usize) -> Self {
+        Self {
+            external_id: String::with_capacity(id_cap),
+            segment_idx: 0,
+            local_id: 0,
+            score: 0.0,
+            lexical_rank: 0,
+            dense_rank: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum QueryError {
+    MissingPrincipal,
+    InvalidK,
+    BufferTooSmall { required: usize },
+    Format(FormatError),
+}
+
+impl fmt::Display for QueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingPrincipal => write!(f, "query principal required unless open_mode=true"),
+            Self::InvalidK => write!(f, "k must be in 1..=100"),
+            Self::BufferTooSmall { required } => {
+                write!(f, "output buffer too small, required {required}")
+            }
+            Self::Format(e) => write!(f, "format error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for QueryError {}
+
+impl From<FormatError> for QueryError {
+    fn from(e: FormatError) -> Self {
+        Self::Format(e)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct GlobalCand {
+    seg_idx: u32,
+    local_id: u32,
+    score: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct RrfEntry {
+    seg_idx: u32,
+    local_id: u32,
+    lex_rank: u32,
+    dense_rank: u32,
+    score: f32,
+}
+
+pub struct QueryScratch {
+    allowed_bitsets: Vec<Vec<u64>>,
+    tmp_bitset: Vec<u64>,
+    analyzer: AnalyzerScratch,
+    lex_scratch: LexicalScratch,
+    dense_scratch: DenseScratch,
+    term_dfs: Vec<u64>,
+    seg_lex_hits: Vec<Bm25Hit>,
+    seg_dense_hits: Vec<DenseHit>,
+    lex_global: Vec<GlobalCand>,
+    dense_global: Vec<GlobalCand>,
+    rrf_entries: Vec<RrfEntry>,
+    q_i8: Vec<i8>,
+    pub trace: TraceRing,
+}
+
+impl QueryScratch {
+    pub fn for_engine(engine: &Engine) -> Self {
+        let max_chunks = engine
+            .segments
+            .iter()
+            .map(|s| s.num_chunks() as usize)
+            .max()
+            .unwrap_or(0);
+        let max_words = max_chunks.div_ceil(64).max(1);
+        let allowed_bitsets = engine
+            .segments
+            .iter()
+            .map(|s| vec![0u64; (s.num_chunks() as usize).div_ceil(64).max(1)])
+            .collect();
+        let padded_dim = engine.padded_dim.max(64);
+        let bin_stride = (padded_dim / 8).div_ceil(16) * 16;
+        let n_segs = engine.segments.len().max(1);
+
+        Self {
+            allowed_bitsets,
+            tmp_bitset: vec![0u64; max_words],
+            analyzer: AnalyzerScratch::new(),
+            lex_scratch: LexicalScratch::new(64, 100, max_chunks),
+            dense_scratch: DenseScratch::new(padded_dim, bin_stride, 100, max_chunks),
+            term_dfs: vec![0u64; 256],
+            seg_lex_hits: Vec::with_capacity(128),
+            seg_dense_hits: Vec::with_capacity(128),
+            lex_global: Vec::with_capacity(n_segs * 128),
+            dense_global: Vec::with_capacity(n_segs * 128),
+            rrf_entries: Vec::with_capacity(n_segs * 256),
+            q_i8: vec![0i8; padded_dim],
+            trace: TraceRing::new(),
+        }
+    }
+}
+
+struct CachedSegmentMeta {
+    has_lexical: bool,
+    lex_k1: f32,
+    lex_b: f32,
+    lex_total_tokens: u64,
+    lex_avgdl: f64,
+    has_dense: bool,
+    dense_scales: Vec<f32>,
+    tombstones: Option<RoaringBitmap>,
+    public_perms: Option<RoaringBitmap>,
+    group_perms: HashMap<u64, RoaringBitmap>,
+}
+
+pub struct Engine {
+    segments: Vec<Segment>,
+    meta: Vec<CachedSegmentMeta>,
+    lex_stats: IndexLexicalStats,
+    padded_dim: usize,
+    open_mode: bool,
+}
+
+#[inline]
+fn r_u32(b: &[u8], off: usize) -> Option<u32> {
+    let end = off.checked_add(4)?;
+    let s = b.get(off..end)?;
+    let arr: [u8; 4] = s.try_into().ok()?;
+    Some(u32::from_le_bytes(arr))
+}
+
+#[inline]
+fn r_u64(b: &[u8], off: usize) -> Option<u64> {
+    let end = off.checked_add(8)?;
+    let s = b.get(off..end)?;
+    let arr: [u8; 8] = s.try_into().ok()?;
+    Some(u64::from_le_bytes(arr))
+}
+
+#[inline]
+fn r_i64(b: &[u8], off: usize) -> Option<i64> {
+    let end = off.checked_add(8)?;
+    let s = b.get(off..end)?;
+    let arr: [u8; 8] = s.try_into().ok()?;
+    Some(i64::from_le_bytes(arr))
+}
+
+#[inline]
+fn r_f32(b: &[u8], off: usize) -> Option<f32> {
+    Some(f32::from_bits(r_u32(b, off)?))
+}
+
+fn parse_all_groups(seg: &Segment) -> Result<HashMap<u64, RoaringBitmap>, FormatError> {
+    let mut map = HashMap::new();
+    let Some(sec) = seg.raw_section(SEC_PERMS) else {
+        return Ok(map);
+    };
+    let b = sec.bytes;
+    if b.len() < 8 {
+        return Err(FormatError::SectionMalformed("PERMS header too small"));
+    }
+    let num_groups = r_u32(b, 0).ok_or(FormatError::SectionMalformed("PERMS num_groups"))? as usize;
+    for i in 0..num_groups {
+        let base = 8usize
+            .checked_add(i * 16)
+            .ok_or(FormatError::SectionMalformed("PERMS entry overflow"))?;
+        let gid = r_u64(b, base).ok_or(FormatError::SectionMalformed("PERMS gid"))?;
+        let off = r_u32(b, base + 8).ok_or(FormatError::SectionMalformed("PERMS off"))? as usize;
+        let len = r_u32(b, base + 12).ok_or(FormatError::SectionMalformed("PERMS len"))? as usize;
+        let end = off
+            .checked_add(len)
+            .ok_or(FormatError::SectionMalformed("PERMS bm end overflow"))?;
+        let bm_bytes = b
+            .get(off..end)
+            .ok_or(FormatError::SectionMalformed("PERMS bm out of bounds"))?;
+        let bm = RoaringBitmap::from_bytes(bm_bytes)?;
+        map.insert(gid, bm);
+    }
+    Ok(map)
+}
+
+#[inline]
+fn set_bitmap_bits(bm: &RoaringBitmap, n_chunks: usize, words: &mut [u64]) {
+    bm.for_each(|id| {
+        let idx = id as usize;
+        if idx < n_chunks {
+            if let Some(w) = words.get_mut(idx >> 6) {
+                *w |= 1u64 << (idx & 63);
+            }
+        }
+    });
+}
+
+#[inline]
+fn clear_bitmap_bits(bm: &RoaringBitmap, n_chunks: usize, words: &mut [u64]) {
+    bm.for_each(|id| {
+        let idx = id as usize;
+        if idx < n_chunks {
+            if let Some(w) = words.get_mut(idx >> 6) {
+                *w &= !(1u64 << (idx & 63));
+            }
+        }
+    });
+}
+
+#[inline]
+fn mask_tail_bits(n_chunks: usize, words: &mut [u64]) {
+    let n_words = n_chunks.div_ceil(64);
+    if n_words > 0 && !n_chunks.is_multiple_of(64) {
+        if let Some(last) = words.get_mut(n_words - 1) {
+            let rem = n_chunks & 63;
+            *last &= (1u64 << rem) - 1;
+        }
+    }
+}
+
+#[inline]
+fn bitmap_and_words(dst: &mut [u64], src: &[u64]) {
+    #[cfg(not(miri))]
+    {
+        let mut tmp = [0u64; 256];
+        let mut off = 0usize;
+        while off < dst.len() {
+            let len = (dst.len() - off).min(tmp.len());
+            if let (Some(d), Some(s), Some(t)) = (
+                dst.get_mut(off..off + len),
+                src.get(off..off + len),
+                tmp.get_mut(..len),
+            ) {
+                t.copy_from_slice(d);
+                let _ = kr_kernels::bitmap_and(d, t, s);
+            }
+            off += len;
+        }
+    }
+    #[cfg(miri)]
+    {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d &= s;
+        }
+    }
+}
+
+fn apply_column_filter(
+    seg: &Segment,
+    filter: &Filter,
+    n_chunks: usize,
+    tmp_words: &mut [u64],
+    allowed_words: &mut [u64],
+) {
+    let n_words = n_chunks.div_ceil(64);
+    if n_words == 0 {
+        return;
+    }
+    if let Some(t) = tmp_words.get_mut(..n_words) {
+        t.fill(0);
+    } else {
+        return;
+    }
+
+    let Some(sec) = seg.raw_section(SEC_COLUMNS) else {
+        if let Some(a) = allowed_words.get_mut(..n_words) {
+            a.fill(0);
+        }
+        return;
+    };
+    let b = sec.bytes;
+    let Some(num_cols) = r_u32(b, 0).map(|v| v as usize) else {
+        return;
+    };
+
+    let target_name = match filter {
+        Filter::I64Eq { column, .. }
+        | Filter::I64Range { column, .. }
+        | Filter::CategoricalEq { column, .. } => column.as_bytes(),
+    };
+
+    let mut found: Option<(u8, usize, usize)> = None;
+    for i in 0..num_cols {
+        let Some(base) = 8usize.checked_add(i * 32) else {
+            break;
+        };
+        let Some(&col_type) = b.get(base) else {
+            break;
+        };
+        let Some(name_len) = r_u32(b, base + 4).map(|v| v as usize) else {
+            break;
+        };
+        let Some(name_off) = r_u64(b, base + 8).and_then(|v| usize::try_from(v).ok()) else {
+            break;
+        };
+        let Some(data_off) = r_u64(b, base + 16).and_then(|v| usize::try_from(v).ok()) else {
+            break;
+        };
+        let Some(data_len) = r_u64(b, base + 24).and_then(|v| usize::try_from(v).ok()) else {
+            break;
+        };
+        let Some(name_end) = name_off.checked_add(name_len) else {
+            continue;
+        };
+        if b.get(name_off..name_end) == Some(target_name) {
+            found = Some((col_type, data_off, data_len));
+            break;
+        }
+    }
+
+    let Some((col_type, data_off, data_len)) = found else {
+        if let Some(a) = allowed_words.get_mut(..n_words) {
+            a.fill(0);
+        }
+        return;
+    };
+
+    let Some(data_end) = data_off.checked_add(data_len) else {
+        return;
+    };
+    let Some(data) = b.get(data_off..data_end) else {
+        return;
+    };
+
+    match (col_type, filter) {
+        (1, Filter::I64Eq { value, .. }) => {
+            for row in 0..n_chunks {
+                if let Some(v) = r_i64(data, row * 8) {
+                    if v == *value {
+                        if let Some(w) = tmp_words.get_mut(row >> 6) {
+                            *w |= 1u64 << (row & 63);
+                        }
+                    }
+                }
+            }
+        }
+        (1, Filter::I64Range { min, max, .. }) => {
+            for row in 0..n_chunks {
+                if let Some(v) = r_i64(data, row * 8) {
+                    if v >= *min && v <= *max {
+                        if let Some(w) = tmp_words.get_mut(row >> 6) {
+                            *w |= 1u64 << (row & 63);
+                        }
+                    }
+                }
+            }
+        }
+        (4, Filter::CategoricalEq { value, .. }) => {
+            let Some(dict_count) = r_u32(data, 0).map(|v| v as usize) else {
+                return;
+            };
+            let Some(offs_bytes) = dict_count.checked_add(1).and_then(|v| v.checked_mul(4)) else {
+                return;
+            };
+            let Some(pool_start) = 4usize.checked_add(offs_bytes) else {
+                return;
+            };
+            let Some(codes_bytes) = n_chunks.checked_mul(4) else {
+                return;
+            };
+            if data.len() < pool_start + codes_bytes {
+                return;
+            }
+            let pool_end = data.len() - codes_bytes;
+            let pool = data.get(pool_start..pool_end).unwrap_or(&[]);
+            let codes = data.get(pool_end..).unwrap_or(&[]);
+
+            let target_b = value.as_bytes();
+            let mut target_code: Option<u32> = None;
+            for cid in 0..dict_count {
+                let s = r_u32(data, 4 + cid * 4).unwrap_or(0) as usize;
+                let e = r_u32(data, 4 + (cid + 1) * 4).unwrap_or(0) as usize;
+                if pool.get(s..e) == Some(target_b) {
+                    target_code = Some(cid as u32);
+                    break;
+                }
+            }
+            if let Some(tc) = target_code {
+                for row in 0..n_chunks {
+                    if r_u32(codes, row * 4) == Some(tc) {
+                        if let Some(w) = tmp_words.get_mut(row >> 6) {
+                            *w |= 1u64 << (row & 63);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let (Some(a), Some(t)) = (allowed_words.get_mut(..n_words), tmp_words.get(..n_words)) {
+        bitmap_and_words(a, t);
+    }
+}
+
+impl Engine {
+    pub fn new(segments: Vec<Segment>, open_mode: bool) -> Result<Self, FormatError> {
+        let mut meta = Vec::with_capacity(segments.len());
+        let mut lex_readers = Vec::new();
+        let mut padded_dim = 64usize;
+
+        for seg in &segments {
+            let has_lexical = seg.raw_section(SEC_DICT).is_some();
+            let (lex_k1, lex_b, lex_total_tokens, lex_avgdl) = if has_lexical {
+                let lr = LexicalReader::from_segment(seg)?;
+                let res = (lr.k1, lr.b, lr.total_tokens, lr.avgdl);
+                lex_readers.push(lr);
+                res
+            } else {
+                (1.2, 0.75, 0, 0.0)
+            };
+            let mut dense_scales = Vec::new();
+            let has_dense = seg.raw_section(SEC_VEC_I8).is_some();
+            if has_dense {
+                if let Some(hdr) = seg.vec_i8_header()? {
+                    padded_dim = padded_dim.max(hdr.padded_dim as usize);
+                    let n_rows = usize::try_from(hdr.rows)
+                        .map_err(|_| FormatError::SectionMalformed("rows overflow"))?;
+                    if let Some(sec8) = seg.raw_section(SEC_VEC_I8) {
+                        let s_end = 64usize
+                            .checked_add(n_rows * 4)
+                            .ok_or(FormatError::SectionMalformed("scales overflow"))?;
+                        let s_slice = sec8
+                            .bytes
+                            .get(64..s_end)
+                            .ok_or(FormatError::SectionMalformed("VEC_I8 scales truncated"))?;
+                        dense_scales.reserve(n_rows);
+                        for off in (0..s_slice.len()).step_by(4) {
+                            if let Some(v) = r_f32(s_slice, off) {
+                                dense_scales.push(v);
+                            }
+                        }
+                    }
+                }
+            }
+            let tombstones = seg.tombstones()?;
+            let public_perms = seg.perms_public()?;
+            let group_perms = parse_all_groups(seg)?;
+
+            meta.push(CachedSegmentMeta {
+                has_lexical,
+                lex_k1,
+                lex_b,
+                lex_total_tokens,
+                lex_avgdl,
+                has_dense,
+                dense_scales,
+                tombstones,
+                public_perms,
+                group_perms,
+            });
+        }
+
+        let lex_stats = IndexLexicalStats::from_readers(&lex_readers);
+        Ok(Self {
+            segments,
+            meta,
+            lex_stats,
+            padded_dim,
+            open_mode,
+        })
+    }
+
+    pub fn num_segments(&self) -> usize {
+        self.segments.len()
+    }
+
+    pub fn query(
+        &self,
+        spec: &QuerySpec<'_>,
+        scratch: &mut QueryScratch,
+        out: &mut [QueryHit],
+    ) -> Result<usize, QueryError> {
+        if spec.principal.is_none() && !self.open_mode {
+            return Err(QueryError::MissingPrincipal);
+        }
+        if spec.k == 0 || spec.k > 100 {
+            return Err(QueryError::InvalidK);
+        }
+
+        // 1. Build allowed bitset per segment
+        for (seg_idx, seg) in self.segments.iter().enumerate() {
+            let n_chunks = seg.num_chunks() as usize;
+            let n_words = n_chunks.div_ceil(64);
+            let Some(m) = self.meta.get(seg_idx) else {
+                continue;
+            };
+            let Some(words) = scratch.allowed_bitsets.get_mut(seg_idx) else {
+                continue;
+            };
+            if n_words == 0 {
+                continue;
+            }
+            if let Some(wslice) = words.get_mut(..n_words) {
+                if let Some(groups) = spec.principal {
+                    wslice.fill(0);
+                    for &gid in groups {
+                        if let Some(bm) = m.group_perms.get(&gid) {
+                            set_bitmap_bits(bm, n_chunks, wslice);
+                        }
+                    }
+                    if let Some(ref pub_bm) = m.public_perms {
+                        set_bitmap_bits(pub_bm, n_chunks, wslice);
+                    }
+                } else {
+                    wslice.fill(u64::MAX);
+                    mask_tail_bits(n_chunks, wslice);
+                }
+                if let Some(ref tomb) = m.tombstones {
+                    clear_bitmap_bits(tomb, n_chunks, wslice);
+                }
+                for flt in spec.filters {
+                    apply_column_filter(seg, flt, n_chunks, &mut scratch.tmp_bitset, wslice);
+                }
+            }
+            scratch
+                .trace
+                .record(TraceStage::AllowedSet, seg_idx as u32, n_chunks as u32);
+        }
+
+        let want_lex =
+            matches!(spec.mode, SearchMode::Hybrid | SearchMode::Lexical) && !spec.text.is_empty();
+        let want_dense = matches!(spec.mode, SearchMode::Hybrid | SearchMode::Dense)
+            && spec.query_vector.is_some();
+
+        // 2. Analyze text (zero alloc)
+        let n_terms = if want_lex {
+            let cnt = analyze_into_scratch(spec.text, &mut scratch.analyzer);
+            scratch.trace.record(TraceStage::Analyze, cnt as u32, 0);
+            cnt
+        } else {
+            0
+        };
+
+        // 3. Lexical search across all segments
+        scratch.lex_global.clear();
+        if want_lex && n_terms > 0 && self.lex_stats.avgdl > 0.0 {
+            if scratch.term_dfs.len() < n_terms {
+                scratch.term_dfs.resize(n_terms, 0);
+            }
+            if let Some(dfs) = scratch.term_dfs.get_mut(..n_terms) {
+                dfs.fill(0);
+            }
+            for (seg_idx, seg) in self.segments.iter().enumerate() {
+                let Some(m) = self.meta.get(seg_idx) else {
+                    continue;
+                };
+                if !m.has_lexical {
+                    continue;
+                }
+                let lr = LexicalReader::from_segment_with_bm25(
+                    seg,
+                    m.lex_k1,
+                    m.lex_b,
+                    m.lex_total_tokens,
+                    m.lex_avgdl,
+                )?;
+                for ti in 0..n_terms {
+                    if let Some(tok) = scratch.analyzer.tokens.get(ti) {
+                        if let Some(tmeta) = lr.lookup_term(tok.as_str()) {
+                            if let Some(slot) = scratch.term_dfs.get_mut(ti) {
+                                *slot = slot.saturating_add(u64::from(tmeta.df));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Build &str slice references from scratch.analyzer.tokens[..n_terms] via fixed array or slice
+            let lex_k = spec.lexical_candidates.max(spec.k);
+            for (seg_idx, seg) in self.segments.iter().enumerate() {
+                let Some(m) = self.meta.get(seg_idx) else {
+                    continue;
+                };
+                if !m.has_lexical {
+                    continue;
+                }
+                let n_words = (seg.num_chunks() as usize).div_ceil(64);
+                let allowed = scratch
+                    .allowed_bitsets
+                    .get(seg_idx)
+                    .and_then(|w| w.get(..n_words));
+                let lr = LexicalReader::from_segment_with_bm25(
+                    seg,
+                    m.lex_k1,
+                    m.lex_b,
+                    m.lex_total_tokens,
+                    m.lex_avgdl,
+                )?;
+                let terms_slice: Vec<&str> = Vec::new();
+                let _ = terms_slice;
+                // Avoid Vec<&str> allocation using stack array for <= 64 terms (normal queries)
+                if n_terms <= 64 {
+                    let mut stack_terms = [""; 64];
+                    for ti in 0..n_terms {
+                        if let (Some(dst), Some(src)) =
+                            (stack_terms.get_mut(ti), scratch.analyzer.tokens.get(ti))
+                        {
+                            *dst = src.as_str();
+                        }
+                    }
+                    let dfs = scratch.term_dfs.get(..n_terms).unwrap_or(&[]);
+                    search_bm25_into(
+                        &lr,
+                        &self.lex_stats,
+                        stack_terms.get(..n_terms).unwrap_or(&[]),
+                        dfs,
+                        allowed,
+                        lex_k,
+                        &mut scratch.lex_scratch,
+                        &mut scratch.seg_lex_hits,
+                    )?;
+                } else {
+                    let heap_terms: Vec<&str> = scratch
+                        .analyzer
+                        .tokens
+                        .iter()
+                        .take(n_terms)
+                        .map(String::as_str)
+                        .collect();
+                    let dfs = scratch.term_dfs.get(..n_terms).unwrap_or(&[]);
+                    search_bm25_into(
+                        &lr,
+                        &self.lex_stats,
+                        &heap_terms,
+                        dfs,
+                        allowed,
+                        lex_k,
+                        &mut scratch.lex_scratch,
+                        &mut scratch.seg_lex_hits,
+                    )?;
+                }
+
+                for h in &scratch.seg_lex_hits {
+                    scratch.lex_global.push(GlobalCand {
+                        seg_idx: seg_idx as u32,
+                        local_id: h.doc_id,
+                        score: h.score,
+                    });
+                }
+                scratch.trace.record(
+                    TraceStage::Lexical,
+                    seg_idx as u32,
+                    scratch.seg_lex_hits.len() as u32,
+                );
+            }
+        }
+
+        // 4. Dense search across all segments (ADR-0006 A-exact)
+        scratch.dense_global.clear();
+        if want_dense {
+            if let Some(q_f32) = spec.query_vector {
+                let qscale = quantize_query_i8(q_f32, self.padded_dim, &mut scratch.q_i8);
+                let dense_k = spec.dense_candidates.max(spec.k);
+                for (seg_idx, seg) in self.segments.iter().enumerate() {
+                    let Some(m) = self.meta.get(seg_idx) else {
+                        continue;
+                    };
+                    if !m.has_dense {
+                        continue;
+                    }
+                    let n_words = (seg.num_chunks() as usize).div_ceil(64);
+                    let allowed = scratch
+                        .allowed_bitsets
+                        .get(seg_idx)
+                        .and_then(|w| w.get(..n_words));
+                    let dv = DenseView::from_segment_with_scales(seg, &m.dense_scales)?;
+                    search_exact_into(
+                        &dv,
+                        &scratch.q_i8,
+                        qscale,
+                        allowed,
+                        dense_k,
+                        &mut scratch.dense_scratch,
+                        &mut scratch.seg_dense_hits,
+                    );
+                    for h in &scratch.seg_dense_hits {
+                        scratch.dense_global.push(GlobalCand {
+                            seg_idx: seg_idx as u32,
+                            local_id: h.doc_id,
+                            score: h.score,
+                        });
+                    }
+                    scratch.trace.record(
+                        TraceStage::Dense,
+                        seg_idx as u32,
+                        scratch.seg_dense_hits.len() as u32,
+                    );
+                }
+            }
+        }
+
+        // 5. Fusion (RRF k = 60, ranks 1-based, ties broken by lower global ordinal)
+        scratch.lex_global.sort_unstable_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.seg_idx.cmp(&b.seg_idx))
+                .then_with(|| a.local_id.cmp(&b.local_id))
+        });
+        let lex_cap = spec.lexical_candidates.max(spec.k);
+        if scratch.lex_global.len() > lex_cap {
+            scratch.lex_global.truncate(lex_cap);
+        }
+
+        scratch.dense_global.sort_unstable_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.seg_idx.cmp(&b.seg_idx))
+                .then_with(|| a.local_id.cmp(&b.local_id))
+        });
+        let dense_cap = spec.dense_candidates.max(spec.k);
+        if scratch.dense_global.len() > dense_cap {
+            scratch.dense_global.truncate(dense_cap);
+        }
+
+        scratch.rrf_entries.clear();
+        for (idx, c) in scratch.lex_global.iter().enumerate() {
+            let rank = (idx + 1) as u32;
+            scratch.rrf_entries.push(RrfEntry {
+                seg_idx: c.seg_idx,
+                local_id: c.local_id,
+                lex_rank: rank,
+                dense_rank: 0,
+                score: 1.0 / (RRF_K + rank as f32),
+            });
+        }
+        for (idx, c) in scratch.dense_global.iter().enumerate() {
+            let rank = (idx + 1) as u32;
+            scratch.rrf_entries.push(RrfEntry {
+                seg_idx: c.seg_idx,
+                local_id: c.local_id,
+                lex_rank: 0,
+                dense_rank: rank,
+                score: 1.0 / (RRF_K + rank as f32),
+            });
+        }
+
+        // Coalesce identical (seg_idx, local_id) pairs without HashMap allocation
+        scratch.rrf_entries.sort_unstable_by(|a, b| {
+            a.seg_idx
+                .cmp(&b.seg_idx)
+                .then_with(|| a.local_id.cmp(&b.local_id))
+        });
+
+        let mut write_idx = 0usize;
+        let total = scratch.rrf_entries.len();
+        let mut read_idx = 0usize;
+        while read_idx < total {
+            let Some(mut cur) = scratch.rrf_entries.get(read_idx).copied() else {
+                break;
+            };
+            read_idx += 1;
+            while read_idx < total {
+                let Some(next) = scratch.rrf_entries.get(read_idx).copied() else {
+                    break;
+                };
+                if next.seg_idx == cur.seg_idx && next.local_id == cur.local_id {
+                    if cur.lex_rank == 0 {
+                        cur.lex_rank = next.lex_rank;
+                    }
+                    if cur.dense_rank == 0 {
+                        cur.dense_rank = next.dense_rank;
+                    }
+                    cur.score += next.score;
+                    read_idx += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(slot) = scratch.rrf_entries.get_mut(write_idx) {
+                *slot = cur;
+            }
+            write_idx += 1;
+        }
+        scratch.rrf_entries.truncate(write_idx);
+
+        scratch.rrf_entries.sort_unstable_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.seg_idx.cmp(&b.seg_idx))
+                .then_with(|| a.local_id.cmp(&b.local_id))
+        });
+
+        let n_out = scratch.rrf_entries.len().min(spec.k);
+        scratch
+            .trace
+            .record(TraceStage::Fusion, write_idx as u32, n_out as u32);
+
+        if out.len() < n_out {
+            return Err(QueryError::BufferTooSmall { required: n_out });
+        }
+
+        // 6. Pack caller buffer (reusing existing String capacity)
+        for i in 0..n_out {
+            let Some(entry) = scratch.rrf_entries.get(i).copied() else {
+                break;
+            };
+            let Some(seg) = self.segments.get(entry.seg_idx as usize) else {
+                continue;
+            };
+            let ext_id = seg.doc_id(entry.local_id)?;
+            if let Some(dst) = out.get_mut(i) {
+                dst.external_id.clear();
+                dst.external_id.push_str(ext_id);
+                dst.segment_idx = entry.seg_idx as usize;
+                dst.local_id = entry.local_id;
+                dst.score = entry.score;
+                dst.lexical_rank = entry.lex_rank;
+                dst.dense_rank = entry.dense_rank;
+            }
+        }
+        scratch.trace.record(TraceStage::Pack, n_out as u32, 0);
+
+        Ok(n_out)
+    }
+}

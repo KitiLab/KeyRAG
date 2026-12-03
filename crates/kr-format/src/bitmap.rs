@@ -149,14 +149,13 @@ impl RoaringBitmap {
         self.chunks.is_empty()
     }
 
-    pub fn iter(&self) -> Vec<u32> {
-        let mut out = Vec::with_capacity(self.cardinality() as usize);
+    pub fn for_each<F: FnMut(u32)>(&self, mut f: F) {
         for (hi, c) in &self.chunks {
             let base = u32::from(*hi) << 16;
             match c {
                 Container::Array(v) => {
                     for &lo in v {
-                        out.push(base | u32::from(lo));
+                        f(base | u32::from(lo));
                     }
                 }
                 Container::Bitmap(b) => {
@@ -165,13 +164,18 @@ impl RoaringBitmap {
                         let wbase = base | ((wi as u32) * 64);
                         while w != 0 {
                             let tz = w.trailing_zeros();
-                            out.push(wbase + tz);
+                            f(wbase + tz);
                             w &= w - 1;
                         }
                     }
                 }
             }
         }
+    }
+
+    pub fn iter(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.cardinality() as usize);
+        self.for_each(|v| out.push(v));
         out
     }
 

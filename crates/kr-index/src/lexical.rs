@@ -499,6 +499,19 @@ pub struct LexicalReader<'a> {
 
 impl<'a> LexicalReader<'a> {
     pub fn from_segment(seg: &'a Segment) -> Result<Self, FormatError> {
+        let meta = seg
+            .seg_meta()?
+            .ok_or(FormatError::MissingSection(SEC_SEG_META))?;
+        Self::from_segment_with_bm25(seg, meta.k1, meta.b, meta.total_tokens, meta.avg_dl)
+    }
+
+    pub fn from_segment_with_bm25(
+        seg: &'a Segment,
+        k1: f32,
+        b: f32,
+        total_tokens: u64,
+        avgdl: f64,
+    ) -> Result<Self, FormatError> {
         let dict_sec = seg
             .raw_section(SEC_DICT)
             .ok_or(FormatError::MissingSection(SEC_DICT))?;
@@ -511,9 +524,6 @@ impl<'a> LexicalReader<'a> {
         let dl_sec = seg
             .raw_section(SEC_DOC_LEN)
             .ok_or(FormatError::MissingSection(SEC_DOC_LEN))?;
-        let meta = seg
-            .seg_meta()?
-            .ok_or(FormatError::MissingSection(SEC_SEG_META))?;
 
         let db = dict_sec.bytes;
         if db.len() < 16 {
@@ -568,10 +578,10 @@ impl<'a> LexicalReader<'a> {
             term_pool,
             postings: post_sec.bytes,
             doc_lens_bytes,
-            k1: meta.k1,
-            b: meta.b,
-            total_tokens: meta.total_tokens,
-            avgdl: meta.avg_dl,
+            k1,
+            b,
+            total_tokens,
+            avgdl,
         })
     }
 
