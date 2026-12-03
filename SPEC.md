@@ -67,7 +67,7 @@ The core knows nothing about modalities. It stores vectors, pointers, and typed 
 | ID | Requirement |
 | --- | --- |
 | KR-K01 | C11, builds clean with gcc and clang under -Wall -Wextra -Werror. No heap allocation inside kernels. No mutable globals after init. |
-| KR-K02 | Kernel set: f32 dot and L2; int8 dot with i32 accumulation; binary Hamming via popcount; int8 MaxSim (sum over query tokens of the max over document tokens); top-k selection; bitmap and, or, andnot, popcount, and set-bit iteration; posting-list block decode (bit-unpacked delta blocks of 128); BM25 score accumulation; quantization (f32 to int8, f32 to binary); prefix sum. |
+| KR-K02 | Kernel set: f32 dot and L2; int8 dot with i32 accumulation (int8 vector components are within -127 to 127; -128 is forbidden); binary Hamming via popcount; int8 MaxSim (sum over query tokens of the max over document tokens); top-k selection; bitmap and, or, andnot, popcount, and set-bit iteration; posting-list block decode (bit-unpacked delta blocks of 128); BM25 score accumulation; quantization (f32 to int8, f32 to binary); prefix sum. |
 | KR-K03 | Each kernel has a scalar reference (\_ref) and an AVX2 version (\_avx2). A dispatch table is chosen once at init from CPU feature detection. The environment variable KR\_FORCE\_ISA (scalar or avx2) forces a path for testing. |
 | KR-K04 | Differential tests per kernel: at least one million random cases plus edge cases (length 0 and 1, odd lengths, unaligned pointers, extreme values). Integer kernels must match bit for bit. Float kernels must stay within a documented tolerance. |
 | KR-K05 | Kernels tolerate unaligned input, never read past the buffer (verified under ASan), and handle tails without over-read. |
@@ -79,7 +79,7 @@ The core knows nothing about modalities. It stores vectors, pointers, and typed 
 | ID | Requirement |
 | --- | --- |
 | KR-F01 | One file per segment. Little-endian, 64-byte aligned sections, magic KRSEG, format version, header with section table, footer with whole-file checksum. |
-| KR-F02 | Sections: doc table (internal id, external id, source pointer, modality, version, timestamps, flags); chunk store (offset table plus UTF-8 text); dense vectors (int8 with scales, optional binary codes, optional f32 copy for final rescoring); multi-vectors (int8 token vectors plus per-chunk offsets); inverted index (term dictionary, block-compressed postings, BM25 statistics, block-max scores, optional positions); metadata columns (i64, f64, categorical dictionary, timestamp, bool); graph in CSR form; tombstone bitmap; permission bitmaps; ANN structure per D-006. |
+| KR-F02 | Sections: doc table (internal id, external id, source pointer, modality, version, timestamps, flags); chunk store (offset table plus UTF-8 text); dense vectors (stored as int8 in -127..=127 with scales plus sign codes; -128 is forbidden; a f32 copy is optional); multi-vectors (int8 token vectors plus per-chunk offsets); inverted index (term dictionary, block-compressed postings, BM25 statistics, block-max scores, optional positions); metadata columns (i64, f64, categorical dictionary, timestamp, bool); graph in CSR form; tombstone bitmap; permission bitmaps; ANN structure per D-006. |
 | KR-F03 | Every section is checksummed with CRC32C implemented in-tree. Header and section table are always verified on open. Section contents are verified on demand or by a verify command. |
 | KR-F04 | Opened through mmap with zero copies for hot sections. Open time does not grow with segment size. |
 | KR-F05 | Unknown sections are skipped. A reader rejects a newer major version. |
@@ -94,7 +94,7 @@ The core knows nothing about modalities. It stores vectors, pointers, and typed 
 | KR-L01 | A manifest file lists live segments and a generation number. Updates use write to temp, fsync, rename, fsync of the directory. |
 | KR-L02 | New data goes to an in-memory buffer with a write-ahead log, then flushes to a small segment. |
 | KR-L03 | Background tiered merging combines segments and drops tombstoned documents. |
-| KR-L04 | Readers pin a manifest generation (snapshot isolation). The query path takes no locks. |
+| KR-L04 | Readers pin a manifest generation (snapshot isolation). No lock is held during a query; a snapshot is acquired with a brief lock held only to clone a reference. |
 | KR-L05 | Killing the process at any point leaves a consistent index. Verified by fault injection tests. |
 | KR-L06 | Updates are a tombstone plus a new insert carrying a version. Phase 1 supports one writer and many readers. |
 
@@ -365,3 +365,4 @@ Conventions:
 | Version | Date | Change |
 | --- | --- | --- |
 | 0.1 | 1 December 2026 | First full spec: reference platform, requirements by component, benchmark spec, phased milestones with briefs, repo structure, updated decisions |
+| 0.1.1 | 3 December 2026 | WP1a amendments per `specs/phase1-design.md` §14 (`KR-L04`, `KR-K02`, `KR-F02`) |

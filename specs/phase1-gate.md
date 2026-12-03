@@ -19,7 +19,7 @@ Fed the **same cached `BAAI/bge-small-en-v1.5` vectors** (`bench/baselines/.cach
 
 ## G2: Speed
 
-KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 10%` of `hybrid-rrf` search-only `p50` on `synth-100000` and on each real dataset. End-to-end latency including query embedding is **reported** next to it, not gated until decision **D-001** is settled.
+KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 10%` of `hybrid-rrf` search-only `p50` on `synth-100000` and on each real dataset. Baseline and KeyRAG are measured **back to back in paired runs** in the same bench-ready session; the absolute millisecond thresholds below are indicative only. End-to-end latency including query embedding is **reported** next to it, not gated until decision **D-001** is settled.
 
 - Formula: `keyrag_p50_ms <= 0.10 * hybrid_rrf_search_only_p50_ms`
 - **`synth-100000`**: `0.10 * 2.029 ms = 0.203 ms` (`<= 0.203 ms`)
@@ -29,7 +29,13 @@ KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 10
 
 ## G3: Memory
 
-KeyRAG `index_bytes <= 1.0 * (bm25_index_bytes + faiss_index_bytes)` on each dataset. Note: `index_bytes` is deterministic, so the thermal state of the measuring run does not matter.
+KeyRAG `index_bytes <= 1.0 * (bm25_index_bytes + faiss_index_bytes)` on each dataset, compared **like for like**:
+- **Baseline `index_bytes` coverage** (inspected from adapters):
+  - `bm25-tantivy`: Tantivy on-disk index directory (`doc_id` stored, `body` not stored).
+  - `dense-flat-faiss` / `dense-hnsw-faiss`: FAISS in-memory vector/graph estimate only (no `doc_id`, no text).
+  - `hybrid-rrf`: Tantivy directory (`doc_id` stored, no `body`) + FAISS HNSW estimate.
+- **KeyRAG comparable figure:** excludes `TEXTS` and `TITLES` (no baseline stores document content), and includes `DOC_IDS` only when comparing against baselines whose index stores `doc_id` (`bm25-tantivy`, `hybrid-rrf`).
+- Note: `index_bytes` is deterministic, so the thermal state of the measuring run does not matter.
 
 - Formula: `keyrag_index_mib <= 1.0 * (bm25_tantivy_mib + dense_hnsw_faiss_mib)`
 - **`scifact`**: `2.65 + 8.86 = 11.51 MiB` (`<= 11.51 MiB`)
