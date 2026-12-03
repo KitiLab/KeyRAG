@@ -99,12 +99,13 @@ fn test_golden_segment_and_determinism() {
     let bytes2 = build_golden_bytes();
     assert_eq!(bytes1, bytes2, "writer must be deterministic");
 
-    let golden_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden-1.hex");
+    #[cfg(not(miri))]
     if std::env::var("KR_UPDATE_GOLDEN").as_deref() == Ok("1") {
+        let golden_path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden-1.hex");
         std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data")).unwrap();
         std::fs::write(golden_path, to_hex(&bytes1)).unwrap();
     }
-    let expected = from_hex(&std::fs::read_to_string(golden_path).expect("golden-1.hex missing"));
+    let expected = from_hex(include_str!("data/golden-1.hex"));
     assert_eq!(bytes1, expected, "segment bytes drifted from golden-1.hex");
 
     let seg = Segment::from_bytes(&bytes1).unwrap();
@@ -290,16 +291,19 @@ fn test_bitmap_against_vec_bool_model() {
 
 #[test]
 fn test_mutation_fuzz() {
-    let default_iters = if cfg!(miri) { 50 } else { 20_000 };
+    #[cfg(miri)]
+    let iters: usize = 50;
+    #[cfg(not(miri))]
     let iters: usize = std::env::var("KR_FUZZ_ITERS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(default_iters);
+        .unwrap_or(20_000);
 
     let base = build_golden_bytes();
     let mut rng = Xr64(0xF00D_FACE_1234_5678);
 
     for _ in 0..iters {
+        #[cfg(not(miri))]
         let t0 = Instant::now();
         let mut buf = base.clone();
         match rng.range(5) {
@@ -350,6 +354,7 @@ fn test_mutation_fuzz() {
                 let _ = seg.column_value("tag", idx);
             }
         }
+        #[cfg(not(miri))]
         assert!(t0.elapsed().as_secs() < 2, "fuzz iteration hung");
     }
 }
