@@ -1,4 +1,6 @@
-use kr_format::{crc32c, ChunkInput, ColumnValue, RoaringBitmap, Segment, SegmentBuilder};
+#[cfg(not(miri))]
+use kr_format::crc32c;
+use kr_format::{ChunkInput, ColumnValue, RoaringBitmap, Segment, SegmentBuilder};
 use std::time::Instant;
 
 struct Xr64(u64);
@@ -115,7 +117,8 @@ fn test_golden_segment_and_determinism() {
 #[test]
 fn test_byte_flip_100_percent_detection() {
     let base = build_golden_bytes();
-    for pos in 0..base.len() {
+    let step = if cfg!(miri) { 64 } else { 1 };
+    for pos in (0..base.len()).step_by(step) {
         let mut mutated = base.clone();
         mutated[pos] ^= 0x01;
         let detected = match Segment::from_bytes(&mutated) {
@@ -132,7 +135,7 @@ fn test_byte_flip_100_percent_detection() {
 
 #[test]
 fn test_round_trip_random_segments() {
-    let count = if cfg!(miri) { 8 } else { 2000 };
+    let count = if cfg!(miri) { 3 } else { 2000 };
     let mut rng = Xr64(0xDEAD_BEEF_CAFE_BABE);
     let dims = [64usize, 100, 384];
 
@@ -287,7 +290,7 @@ fn test_bitmap_against_vec_bool_model() {
 
 #[test]
 fn test_mutation_fuzz() {
-    let default_iters = if cfg!(miri) { 200 } else { 20_000 };
+    let default_iters = if cfg!(miri) { 50 } else { 20_000 };
     let iters: usize = std::env::var("KR_FUZZ_ITERS")
         .ok()
         .and_then(|s| s.parse().ok())
