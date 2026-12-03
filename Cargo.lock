@@ -41,3 +41,7 @@ version = "0.0.0"
 [[package]]
 name = "kr-models"
 version = "0.0.0"
+dependencies = [
+ "kr-format",
+ "kr-kernels",
+]

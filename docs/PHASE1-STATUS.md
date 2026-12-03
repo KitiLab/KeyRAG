@@ -1,7 +1,7 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W2c` (`phase1/wp2c-dense`) — dense candidates A–D & ADR-0006 (`A-exact` chosen)
-- **Last Updated (UTC):** `2026-12-03T12:47:00Z`
+- **Current Sub-Milestone:** `W2d` (`phase1/wp2d-static-encoder`) — `.krm` v1, WordPiece, `StaticEmbedder`, distillation
+- **Last Updated (UTC):** `2026-12-03T13:12:00Z`
 
 ## Work Package 1 (`foundations`) — COMPLETE
 
@@ -17,7 +17,8 @@
 | :--- | :--- | :--- | :--- |
 | W2a: prelude | `phase1/wp2a-prelude` | Merged (`bbb94fe`) | PR #28 merged |
 | W2b: analyzer & lexical | `phase1/wp2b-lexical` | Merged (`12d0ca9`) | PR #29 merged |
-| W2c: dense & D-006 | `phase1/wp2c-dense` | In Progress | Candidates A–D + ADR-0006 (`A-exact`), `scifact`/`nfcorpus`/`100k`/`1M` |
+| W2c: dense & D-006 | `phase1/wp2c-dense` | Merged (`ad2c354`) | PR #30 merged |
+| W2d: static encoder | `phase1/wp2d-static-encoder` | In Progress | WordPiece 100%, V3 distilled (`7.14 us` / `2.43 us`) |
 | W2c: dense & D-006 | `phase1/wp2c-dense` | Pending | — |
 | W2d: static encoder | `phase1/wp2d-static-encoder` | Pending | — |
 | W2e: query engine | `phase1/wp2e-engine` | Pending | — |
