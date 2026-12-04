@@ -9,3 +9,6 @@ kr-format = { path = "../kr-format" }
 kr-index = { path = "../kr-index" }
 kr-kernels = { path = "../kr-kernels" }
 kr-models = { path = "../kr-models" }
+
+[dev-dependencies]
+kr-kernels = { path = "../kr-kernels", features = ["alloc-counter"] }

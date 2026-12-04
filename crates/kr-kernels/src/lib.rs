@@ -643,13 +643,17 @@ pub fn crc32c(init_crc: u32, data: &[u8]) -> u32 {
 }
 
 /// Thread-scoped allocation-counting `GlobalAlloc` wrapper over `std::alloc::System` for tests.
+#[cfg(feature = "alloc-counter")]
 pub struct CountingAlloc;
 
+#[cfg(feature = "alloc-counter")]
 thread_local! {
     static COUNTING_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+#[cfg(feature = "alloc-counter")]
 static ALLOC_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(feature = "alloc-counter")]
 impl CountingAlloc {
     /// Enable or disable counting on the current thread.
     pub fn set_counting_thread(enabled: bool) {
@@ -667,6 +671,7 @@ impl CountingAlloc {
     }
 }
 
+#[cfg(feature = "alloc-counter")]
 // SAFETY: Delegates directly to `std::alloc::System` while incrementing an atomic counter.
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
