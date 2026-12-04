@@ -181,6 +181,7 @@ fn null_pointers_are_rejected() {
     }
 }
 
+#[cfg(not(miri))]
 #[test]
 fn index_round_trip_through_the_abi() {
     let dir = scratch("roundtrip");
@@ -270,6 +271,7 @@ fn index_round_trip_through_the_abi() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn query_reports_the_required_size_when_the_buffer_is_small() {
     let dir = scratch("smallbuf");
@@ -346,6 +348,7 @@ fn query_reports_the_required_size_when_the_buffer_is_small() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn optional_ranks_use_the_documented_sentinel() {
     let dir = scratch("sentinel");
@@ -427,6 +430,7 @@ fn optional_ranks_use_the_documented_sentinel() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn invalid_arguments_are_rejected() {
     let dir = scratch("invalid");
@@ -529,6 +533,7 @@ fn invalid_arguments_are_rejected() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn refresh_republishes_the_snapshot() {
     let dir = scratch("refresh");
@@ -589,6 +594,7 @@ fn refresh_republishes_the_snapshot() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn trace_dump_reports_the_required_size_and_the_payload() {
     let dir = scratch("trace");
@@ -673,6 +679,7 @@ unsafe impl Send for SharedHandle {}
 // SAFETY: see the Send implementation above.
 unsafe impl Sync for SharedHandle {}
 
+#[cfg(not(miri))]
 #[test]
 fn concurrent_queries_share_one_handle() {
     let dir = scratch("threads");
