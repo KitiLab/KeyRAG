@@ -6,6 +6,7 @@
 use std::ffi::{c_char, CStr};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kr_capi::{
     kr_add, kr_close, kr_delete, kr_error_string, kr_flush, kr_open, kr_query, kr_refresh,
@@ -13,17 +14,17 @@ use kr_capi::{
     KR_ABI_VERSION_MAJOR, KR_ABI_VERSION_MINOR, KR_ABI_VERSION_PATCH, KR_RANK_NONE,
 };
 
+/// Counts the scratch directories handed out, so that two tests of the same
+/// process never share one.
+static SCRATCH_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 /// Creates a scratch directory for one test.
 fn scratch(name: &str) -> PathBuf {
+    let counter = SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut p = std::env::temp_dir();
     p.push(format!(
-        "kr-capi-test-{}-{}-{}",
-        std::process::id(),
-        name,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        "kr-capi-test-{}-{name}-{counter}",
+        std::process::id()
     ));
     fs::create_dir_all(&p).expect("scratch directory must be creatable");
     p

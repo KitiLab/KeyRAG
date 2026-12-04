@@ -2,10 +2,17 @@
 //!
 //! The tests drive the built binary the way a user does, on a tiny corpus in
 //! a scratch directory.
+//!
+//! The whole file is skipped under Miri: the tests spawn the binary as a
+//! subprocess, and a Miri instrumented binary cannot run outside the Miri
+//! interpreter.
+
+#![cfg(not(miri))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The corpus used by the tests.
 const CORPUS: &str = r#"{"id": "doc-1", "title": "First", "text": "rust and the c abi integration"}
@@ -13,17 +20,17 @@ const CORPUS: &str = r#"{"id": "doc-1", "title": "First", "text": "rust and the 
 {"id": "doc-3", "text": "more rust integration text"}
 "#;
 
+/// Counts the scratch directories handed out, so that two tests of the same
+/// process never share one.
+static SCRATCH_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 /// Creates a scratch directory for one test.
 fn scratch(name: &str) -> PathBuf {
+    let counter = SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut dir = std::env::temp_dir();
     dir.push(format!(
-        "kr-cli-test-{}-{}-{}",
-        std::process::id(),
-        name,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        "kr-cli-test-{}-{name}-{counter}",
+        std::process::id()
     ));
     fs::create_dir_all(&dir).expect("scratch directory must be creatable");
     dir
