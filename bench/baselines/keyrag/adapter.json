@@ -1,0 +1,24 @@
+{
+  "name": "keyrag",
+  "command": ["../../../target/release/keyrag", "adapter"],
+  "mode": "in_process",
+  "test_only": false,
+  "description": "KeyRAG native hybrid/lexical/dense engine (BM25 MaxScore + HNSW int8 + RRF)",
+  "default_config": {
+    "mode": "hybrid",
+    "vectors": "bge-cache",
+    "cache_root": "bench/baselines/.cache/embeddings",
+    "static_model": "models/static-bge-small-v1.krm",
+    "dense": "hnsw",
+    "hnsw_ef": 64,
+    "w_lexical": 1.0,
+    "w_dense": 1.0,
+    "threads": 1,
+    "dimension": 384
+  },
+  "env": {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1"
+  }
+}

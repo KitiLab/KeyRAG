@@ -1,7 +1,7 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W3c` (`phase1/wp3c-api-cli`) — C ABI, Rust facade, CLI
-- **Last Updated (UTC):** `2026-12-04T09:10:00Z`
+- **Current Sub-Milestone:** `W3d` (`phase1/wp3d-adapter-gate`) — Benchmark adapter and Phase 1 gate (final)
+- **Last Updated (UTC):** `2026-12-04T10:50:00Z`
 
 ## Verified Merge Commits on `main` (PRs #24–#35)
 
@@ -19,6 +19,7 @@
 | `#33` | FiQA bge-small baselines | `ce055e1c5fe7ee3a8d4336c9d3d6f8dab29297f0` | `git branch --contains` (`main`) |
 | `#34` | W3a: perf, D-006 redo, fusion | `64b441fc5009ab1490f1fa3e9564f11d1f93cfa3` | `git branch --contains` (`main`) |
 | `#35` | W3b: index lifecycle | `e3c3a98dab80e2b7076ef671ba39718e1d5702ff` | `git branch --contains` (`main`) |
+| `#36` | W3c: C ABI, Rust facade, CLI | `dcc95c6` | `git log -1 main` (`#36`) |
 
 ## Work Package 3 (`performance, lifecycle, delivery, gate`)
 
@@ -26,8 +27,8 @@
 | :--- | :--- | :--- | :--- |
 | W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | Merged (`#34`) | MaxScore lexical, HNSW heuristic fix + `SEC_HNSW` (v1.1), ADR-0008, fusion weights, Gate G2 T1/T2 |
 | W3b: index lifecycle | `phase1/wp3b-lifecycle` | Merged (`#35`) | `mmap_lock.rs`, `lifecycle.rs` (WAL, `KR_FAULT_AT` 1..14, tiered merge, `Arc` snapshots, concurrency) |
-| W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | In progress | In-tree JSON module, `kr-capi` (ABI 0.2.0), ABI checker with signature checks, C smoke test, `crates/keyrag`, `crates/kr-cli` |
-| W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Pending | — |
+| W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | Merged (`#36`) | In-tree JSON module, `kr-capi` (ABI 0.2.0), ABI checker with signature checks, C smoke test, `crates/keyrag`, `crates/kr-cli` |
+| W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Complete (PR pending) | `keyrag adapter` (`kr-adapter/1`), `bench/baselines/keyrag/adapter.json`, `scripts/dev/make-synth-cache.py`, 27 paired gate runs, `docs/PHASE1-REPORT.md`, `SPEC.md` §6 |
 
 ## W3b Evidence
 
