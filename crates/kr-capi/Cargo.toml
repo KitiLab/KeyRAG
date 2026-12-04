@@ -3,3 +3,10 @@ name = "kr-capi"
 version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+kr-engine = { path = "../kr-engine" }
+kr-format = { path = "../kr-format" }

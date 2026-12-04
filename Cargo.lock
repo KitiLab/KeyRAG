@@ -5,6 +5,10 @@ version = 4
 [[package]]
 name = "kr-capi"
 version = "0.0.0"
+dependencies = [
+ "kr-engine",
+ "kr-format",
+]
 
 [[package]]
 name = "kr-cli"
