@@ -1,3 +1,5 @@
+#![cfg(not(miri))]
+
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
