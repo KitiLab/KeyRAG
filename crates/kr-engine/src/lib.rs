@@ -9,6 +9,7 @@
     )
 )]
 
+pub mod lifecycle;
 pub mod trace;
 
 use std::collections::HashMap;
@@ -486,11 +487,19 @@ fn apply_column_filter(
 
 impl Engine {
     pub fn new(segments: Vec<Segment>, open_mode: bool) -> Result<Self, FormatError> {
+        Self::new_with_tombstones(segments, open_mode, &[])
+    }
+
+    pub fn new_with_tombstones(
+        segments: Vec<Segment>,
+        open_mode: bool,
+        extra_tombstones: &[Option<RoaringBitmap>],
+    ) -> Result<Self, FormatError> {
         let mut meta = Vec::with_capacity(segments.len());
         let mut lex_readers = Vec::new();
         let mut padded_dim = 64usize;
 
-        for seg in &segments {
+        for (i, seg) in segments.iter().enumerate() {
             let has_lexical = seg.raw_section(SEC_DICT).is_some();
             let (lex_k1, lex_b, lex_total_tokens, lex_avgdl) = if has_lexical {
                 let lr = LexicalReader::from_segment(seg)?;
@@ -529,7 +538,18 @@ impl Engine {
             } else {
                 None
             };
-            let tombstones = seg.tombstones()?;
+            let mut tombstones = seg.tombstones()?;
+            if let Some(Some(extra)) = extra_tombstones.get(i) {
+                let mut combined = tombstones.unwrap_or_default();
+                for id in extra.iter() {
+                    combined.add(id);
+                }
+                tombstones = if combined.is_empty() {
+                    None
+                } else {
+                    Some(combined)
+                };
+            }
             let public_perms = seg.perms_public()?;
             let group_perms = parse_all_groups(seg)?;
 
@@ -566,6 +586,10 @@ impl Engine {
 
     pub fn num_segments(&self) -> usize {
         self.segments.len()
+    }
+
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
     }
 
     pub fn query(

@@ -13,6 +13,7 @@ pub mod bitmap;
 pub mod crc32c;
 pub mod error;
 pub mod mmap;
+pub mod mmap_lock;
 pub mod mmap_views;
 pub mod reader;
 pub mod writer;
@@ -21,6 +22,7 @@ pub use bitmap::RoaringBitmap;
 pub use crc32c::crc32c;
 pub use error::FormatError;
 pub use mmap::Mmap;
+pub use mmap_lock::DirLock;
 pub use reader::{
     ColumnValue, RawSection, SectionEntry, SegMeta, Segment, SegmentHeader, VecI8Header, SEC_HNSW,
 };

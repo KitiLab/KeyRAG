@@ -1,6 +1,6 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W3a` (`phase1/wp3a-performance`) — verification, performance, D-006 redo, fusion weights
+- **Current Sub-Milestone:** `W3b` (`phase1/wp3b-lifecycle`) — index lifecycle
 - **Last Updated (UTC):** `2026-12-04T04:30:00Z`
 
 ## Verified Merge Commits on `main` (PRs #24–#33)
@@ -22,8 +22,8 @@
 
 | Sub-Milestone | Branch | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | Complete (PR pending) | MaxScore lexical, HNSW heuristic fix + `SEC_HNSW` (v1.1), ADR-0008, fusion weights, Gate G2 T1/T2 |
-| W3b: index lifecycle | `phase1/wp3b-lifecycle` | Pending | — |
+| W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | Merged (`#34`) | MaxScore lexical, HNSW heuristic fix + `SEC_HNSW` (v1.1), ADR-0008, fusion weights, Gate G2 T1/T2 |
+| W3b: index lifecycle | `phase1/wp3b-lifecycle` | Complete (PR pending) | `mmap_lock.rs`, `lifecycle.rs` (WAL, `KR_FAULT_AT` 1..14, tiered merge, `Arc` snapshots, concurrency) |
 | W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | Pending | — |
 | W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Pending | — |
 
