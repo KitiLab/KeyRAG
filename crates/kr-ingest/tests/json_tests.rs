@@ -439,6 +439,7 @@ fn temp_file(name: &str, contents: &str) -> PathBuf {
     p
 }
 
+#[cfg(not(miri))]
 #[test]
 fn jsonl_reader_streams_documents_and_skips_blank_lines() {
     let path = temp_file("basic.jsonl", "{\"i\":0}\n\n{\"i\":1}\n\n");
@@ -456,6 +457,7 @@ fn jsonl_reader_streams_documents_and_skips_blank_lines() {
     let _ = fs::remove_file(&path);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn jsonl_line_size_limit_is_enforced() {
     let path = temp_file("long.jsonl", "{\"a\":\"0123456789\"}\n");
@@ -467,6 +469,7 @@ fn jsonl_line_size_limit_is_enforced() {
     let _ = fs::remove_file(&path);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn jsonl_reports_parse_errors_with_offsets() {
     let path = temp_file("bad.jsonl", "{\"a\":1}\nnot json\n");
@@ -478,6 +481,7 @@ fn jsonl_reports_parse_errors_with_offsets() {
     let _ = fs::remove_file(&path);
 }
 
+#[cfg(not(miri))]
 #[test]
 fn jsonl_missing_file_is_an_io_error() {
     let mut p = std::env::temp_dir();

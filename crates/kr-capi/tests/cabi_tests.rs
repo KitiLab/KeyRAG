@@ -48,6 +48,7 @@ fn cstr(s: &str) -> std::ffi::CString {
     std::ffi::CString::new(s).expect("test strings must not contain a NUL byte")
 }
 
+#[cfg(not(miri))]
 #[test]
 fn header_version_constants_match_rust() {
     let header = fs::read_to_string(
@@ -182,6 +183,7 @@ fn null_pointers_are_rejected() {
 }
 
 #[cfg(not(miri))]
+#[cfg(not(miri))]
 #[test]
 fn index_round_trip_through_the_abi() {
     let dir = scratch("roundtrip");
@@ -272,6 +274,7 @@ fn index_round_trip_through_the_abi() {
 }
 
 #[cfg(not(miri))]
+#[cfg(not(miri))]
 #[test]
 fn query_reports_the_required_size_when_the_buffer_is_small() {
     let dir = scratch("smallbuf");
@@ -348,6 +351,7 @@ fn query_reports_the_required_size_when_the_buffer_is_small() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[cfg(not(miri))]
 #[test]
 fn optional_ranks_use_the_documented_sentinel() {
@@ -430,6 +434,7 @@ fn optional_ranks_use_the_documented_sentinel() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[cfg(not(miri))]
 #[test]
 fn invalid_arguments_are_rejected() {
@@ -534,6 +539,7 @@ fn invalid_arguments_are_rejected() {
 }
 
 #[cfg(not(miri))]
+#[cfg(not(miri))]
 #[test]
 fn refresh_republishes_the_snapshot() {
     let dir = scratch("refresh");
@@ -594,6 +600,7 @@ fn refresh_republishes_the_snapshot() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(miri))]
 #[cfg(not(miri))]
 #[test]
 fn trace_dump_reports_the_required_size_and_the_payload() {
@@ -679,6 +686,7 @@ unsafe impl Send for SharedHandle {}
 // SAFETY: see the Send implementation above.
 unsafe impl Sync for SharedHandle {}
 
+#[cfg(not(miri))]
 #[cfg(not(miri))]
 #[test]
 fn concurrent_queries_share_one_handle() {
