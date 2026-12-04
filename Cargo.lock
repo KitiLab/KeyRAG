@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "keyrag"
+version = "0.0.0"
+dependencies = [
+ "kr-engine",
+ "kr-format",
+]
+
+[[package]]
 name = "kr-capi"
 version = "0.0.0"
 dependencies = [
@@ -14,6 +22,13 @@ dependencies = [
 [[package]]
 name = "kr-cli"
 version = "0.0.0"
+dependencies = [
+ "kr-engine",
+ "kr-format",
+ "kr-index",
+ "kr-ingest",
+ "kr-models",
+]
 
 [[package]]
 name = "kr-engine"

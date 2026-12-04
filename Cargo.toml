@@ -9,4 +9,5 @@ members = [
     "crates/kr-ingest",
     "crates/kr-capi",
     "crates/kr-cli",
+    "crates/keyrag",
 ]

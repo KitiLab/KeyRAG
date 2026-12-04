@@ -1,0 +1,10 @@
+[package]
+name = "keyrag"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Thin safe Rust facade over the KeyRAG engine."
+
+[dependencies]
+kr-engine = { path = "../kr-engine" }
+kr-format = { path = "../kr-format" }

@@ -3,3 +3,15 @@ name = "kr-cli"
 version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
+description = "The keyrag command line interface."
+
+[[bin]]
+name = "keyrag"
+path = "src/main.rs"
+
+[dependencies]
+kr-engine = { path = "../kr-engine" }
+kr-format = { path = "../kr-format" }
+kr-index = { path = "../kr-index" }
+kr-ingest = { path = "../kr-ingest" }
+kr-models = { path = "../kr-models" }
