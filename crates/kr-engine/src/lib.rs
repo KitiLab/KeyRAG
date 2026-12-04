@@ -17,7 +17,7 @@ use std::fmt;
 use kr_format::{FormatError, RoaringBitmap, Segment};
 use kr_index::bm25::{search_bm25_into, Bm25Hit, LexicalScratch};
 use kr_index::dense::{
-    quantize_query_i8, search_exact_into, DenseHit, DenseScratch, DenseView, SEC_VEC_I8,
+    quantize_query_i8, search_exact_into, DenseHit, DenseScratch, DenseView, HnswIndex, SEC_VEC_I8,
 };
 use kr_index::lexical::{IndexLexicalStats, LexicalReader, SEC_DICT};
 use kr_models::analyzer::{analyze_into_scratch, AnalyzerScratch};
@@ -52,6 +52,8 @@ pub struct QuerySpec<'a> {
     pub mode: SearchMode,
     pub lexical_candidates: usize,
     pub dense_candidates: usize,
+    pub w_lexical: f32,
+    pub w_dense: f32,
 }
 
 impl<'a> Default for QuerySpec<'a> {
@@ -65,6 +67,8 @@ impl<'a> Default for QuerySpec<'a> {
             mode: SearchMode::Hybrid,
             lexical_candidates: 100,
             dense_candidates: 100,
+            w_lexical: 1.0,
+            w_dense: 1.0,
         }
     }
 }
@@ -197,6 +201,7 @@ struct CachedSegmentMeta {
     lex_avgdl: f64,
     has_dense: bool,
     dense_scales: Vec<f32>,
+    hnsw: Option<HnswIndex>,
     tombstones: Option<RoaringBitmap>,
     public_perms: Option<RoaringBitmap>,
     group_perms: HashMap<u64, RoaringBitmap>,
@@ -208,6 +213,7 @@ pub struct Engine {
     lex_stats: IndexLexicalStats,
     padded_dim: usize,
     open_mode: bool,
+    hnsw_ef: usize,
 }
 
 #[inline]
@@ -518,6 +524,11 @@ impl Engine {
                     }
                 }
             }
+            let hnsw = if has_dense {
+                HnswIndex::from_segment(seg)?
+            } else {
+                None
+            };
             let tombstones = seg.tombstones()?;
             let public_perms = seg.perms_public()?;
             let group_perms = parse_all_groups(seg)?;
@@ -530,6 +541,7 @@ impl Engine {
                 lex_avgdl,
                 has_dense,
                 dense_scales,
+                hnsw,
                 tombstones,
                 public_perms,
                 group_perms,
@@ -543,7 +555,13 @@ impl Engine {
             lex_stats,
             padded_dim,
             open_mode,
+            hnsw_ef: 64,
         })
+    }
+
+    pub fn with_hnsw_ef(mut self, ef: usize) -> Self {
+        self.hnsw_ef = ef;
+        self
     }
 
     pub fn num_segments(&self) -> usize {
@@ -562,6 +580,7 @@ impl Engine {
         if spec.k == 0 || spec.k > 100 {
             return Err(QueryError::InvalidK);
         }
+        scratch.trace.record(TraceStage::QueryStart, 0, 0);
 
         // 1. Build allowed bitset per segment
         for (seg_idx, seg) in self.segments.iter().enumerate() {
@@ -750,15 +769,40 @@ impl Engine {
                         .get(seg_idx)
                         .and_then(|w| w.get(..n_words));
                     let dv = DenseView::from_segment_with_scales(seg, &m.dense_scales)?;
-                    search_exact_into(
-                        &dv,
-                        &scratch.q_i8,
-                        qscale,
-                        allowed,
-                        dense_k,
-                        &mut scratch.dense_scratch,
-                        &mut scratch.seg_dense_hits,
-                    );
+                    if let Some(ref hnsw) = m.hnsw {
+                        if self.hnsw_ef > 0 {
+                            hnsw.search_into(
+                                &dv,
+                                &scratch.q_i8,
+                                qscale,
+                                self.hnsw_ef,
+                                allowed,
+                                dense_k,
+                                &mut scratch.dense_scratch,
+                                &mut scratch.seg_dense_hits,
+                            );
+                        } else {
+                            search_exact_into(
+                                &dv,
+                                &scratch.q_i8,
+                                qscale,
+                                allowed,
+                                dense_k,
+                                &mut scratch.dense_scratch,
+                                &mut scratch.seg_dense_hits,
+                            );
+                        }
+                    } else {
+                        search_exact_into(
+                            &dv,
+                            &scratch.q_i8,
+                            qscale,
+                            allowed,
+                            dense_k,
+                            &mut scratch.dense_scratch,
+                            &mut scratch.seg_dense_hits,
+                        );
+                    }
                     for h in &scratch.seg_dense_hits {
                         scratch.dense_global.push(GlobalCand {
                             seg_idx: seg_idx as u32,
@@ -806,7 +850,7 @@ impl Engine {
                 local_id: c.local_id,
                 lex_rank: rank,
                 dense_rank: 0,
-                score: 1.0 / (RRF_K + rank as f32),
+                score: spec.w_lexical / (RRF_K + rank as f32),
             });
         }
         for (idx, c) in scratch.dense_global.iter().enumerate() {
@@ -816,7 +860,7 @@ impl Engine {
                 local_id: c.local_id,
                 lex_rank: 0,
                 dense_rank: rank,
-                score: 1.0 / (RRF_K + rank as f32),
+                score: spec.w_dense / (RRF_K + rank as f32),
             });
         }
 

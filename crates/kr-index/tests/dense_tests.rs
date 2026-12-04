@@ -215,3 +215,125 @@ fn test_dense_edge_cases() {
             .is_empty());
     }
 }
+
+#[test]
+fn test_hnsw_clustered_copies_connectivity_and_recall() {
+    if cfg!(miri) {
+        return;
+    }
+    let dim = 64usize;
+    let n_bases = 32usize;
+    let copies = 40usize;
+    let n = n_bases * copies;
+    let mut rng = Xr64(0xCAFE_BABE_1234_5678);
+    let mut bases = Vec::with_capacity(n_bases);
+    for _ in 0..n_bases {
+        let mut v: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        for x in &mut v {
+            *x /= norm;
+        }
+        bases.push(v);
+    }
+    let mut vecs = Vec::with_capacity(n);
+    for base in &bases {
+        for _ in 0..copies {
+            let mut v: Vec<f32> = base.iter().map(|&x| x + 0.03 * rng.next_f32()).collect();
+            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+            for x in &mut v {
+                *x /= norm;
+            }
+            vecs.push(v);
+        }
+    }
+    let bytes = build_dense_segment(&vecs, dim);
+    let seg = Segment::from_bytes(&bytes).unwrap();
+    let dense = DenseView::from_segment(&seg).unwrap();
+    let hnsw = HnswIndex::build(&dense, 8, 32, 1234);
+
+    // Level-0 connectivity from entry_point
+    let entry = hnsw.entry_point.unwrap();
+    let mut visited = vec![false; n];
+    let mut stack = vec![entry];
+    visited[entry as usize] = true;
+    let mut reached = 0usize;
+    while let Some(u) = stack.pop() {
+        reached += 1;
+        let offs = &hnsw.level_offsets[0];
+        let nbrs =
+            &hnsw.level_neighbors[0][offs[u as usize] as usize..offs[u as usize + 1] as usize];
+        for &nb in nbrs {
+            if !visited[nb as usize] {
+                visited[nb as usize] = true;
+                stack.push(nb);
+            }
+        }
+    }
+    assert_eq!(reached, n, "HNSW level-0 graph disconnected: {reached}/{n}");
+
+    // Recall@10 over 32 cluster queries must be >= 0.90
+    let mut scratch = DenseScratch::new(dense.padded_dim, dense.bin_stride, 64, n);
+    let mut rec_sum = 0.0f64;
+    for q in &bases {
+        let qscale = quantize_query_i8(q, dense.padded_dim, &mut scratch.q_i8);
+        let q_i8 = scratch.q_i8.clone();
+        let truth = brute_force_i8(&dense, &q_i8, qscale, None, 10);
+        let got = hnsw.search(&dense, &q_i8, qscale, 64, None, 10, &mut scratch);
+        let tset: std::collections::HashSet<u32> = truth.iter().map(|h| h.doc_id).collect();
+        let hits = got.iter().filter(|h| tset.contains(&h.doc_id)).count();
+        rec_sum += (hits as f64) / 10.0;
+    }
+    let rec10 = rec_sum / (n_bases as f64);
+    assert!(
+        rec10 >= 0.90,
+        "HNSW recall@10 on clustered copies too low: {rec10:.4}"
+    );
+}
+
+#[test]
+fn test_hnsw_segment_roundtrip_and_search() {
+    let dim = 64usize;
+    let n = 40usize;
+    let mut rng = Xr64(0x1122_3344_5566_7788);
+    let mut sb = kr_format::SegmentBuilder::new(dim)
+        .fixed_time(1)
+        .fixed_id(2);
+    for i in 0..n {
+        let mut v: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        for x in &mut v {
+            *x /= norm;
+        }
+        sb.add_chunk(kr_format::ChunkInput {
+            external_id: &format!("doc-{i}"),
+            text: "vec",
+            title: None,
+            token_count: 1,
+            vector: Some(&v),
+            group_ids: &[],
+            is_public: true,
+            tombstoned: false,
+            columns: &[],
+        })
+        .unwrap();
+    }
+    let tmp = sb.build_to_vec().unwrap();
+    let seg_tmp = Segment::from_bytes(&tmp).unwrap();
+    let dense = DenseView::from_segment(&seg_tmp).unwrap();
+    let hnsw = HnswIndex::build(&dense, 16, 64, 42);
+    let raw = hnsw.to_bytes();
+    assert!(HnswIndex::from_bytes(&raw[..raw.len().min(10)]).is_err());
+    sb.add_raw_section(kr_format::SEC_HNSW, 0, n as u64, 16, raw);
+    let bytes = sb.build_to_vec().unwrap();
+    let seg = Segment::from_bytes(&bytes).unwrap();
+    assert_eq!(seg.header().minor, 1);
+    let decoded = HnswIndex::from_segment(&seg).unwrap().unwrap();
+    let mut s1 = DenseScratch::new(dense.padded_dim, dense.bin_stride, 32, n);
+    let mut s2 = DenseScratch::new(dense.padded_dim, dense.bin_stride, 32, n);
+    let q = vec![0.5f32; dim];
+    let qscale = quantize_query_i8(&q, dense.padded_dim, &mut s1.q_i8);
+    let q_i8 = s1.q_i8.clone();
+    let h1 = hnsw.search(&dense, &q_i8, qscale, 32, None, 10, &mut s1);
+    let h2 = decoded.search(&dense, &q_i8, qscale, 32, None, 10, &mut s2);
+    assert_eq!(h1, h2);
+}

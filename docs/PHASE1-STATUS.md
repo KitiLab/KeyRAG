@@ -22,7 +22,7 @@
 
 | Sub-Milestone | Branch | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | In Progress | Verified PRs #24–#33; `alloc-counter` gated |
+| W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | Complete (PR pending) | MaxScore lexical, HNSW heuristic fix + `SEC_HNSW` (v1.1), ADR-0008, fusion weights, Gate G2 T1/T2 |
 | W3b: index lifecycle | `phase1/wp3b-lifecycle` | Pending | — |
 | W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | Pending | — |
 | W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Pending | — |

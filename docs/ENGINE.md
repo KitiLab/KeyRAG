@@ -6,7 +6,11 @@
 3. **Analyze**: Tokenizes and Porter2-stems `spec.text` into `AnalyzerScratch` without heap allocation (`analyze_into_scratch`).
 4. **Lexical**: Computes index-wide `df` across all segments and runs DAAT MaxScore + block-max BM25 (`search_bm25_into`) using `IndexLexicalStats` (`N`, `df`, `avgdl` summed over all segments).
 5. **Dense**: Quantizes `spec.query_vector` (`quantize_i8`) and runs `search_exact_into` (ADR-0006 `A-exact`: `kr_i8_score_topk`) per segment.
-6. **RRF Fusion & Pack**: Ranks lexical and dense candidates globally (`1..=N`, ties broken by `(segment_idx, local_id)`), coalesces duplicates without `HashMap` allocation, sums `1.0 / (60.0 + rank)`, sorts by `(score desc, segment_idx asc, local_id asc)`, truncates to `k`, and packs the caller's `out: &mut [QueryHit]` buffer (returning `QueryError::BufferTooSmall { required }` if undersized).
+6. **RRF Fusion & Pack**: Ranks lexical and dense candidates globally (`1..=N`, ties broken by `(segment_idx, local_id)`), coalesces duplicates without `HashMap` allocation, sums `w_lexical / (60.0 + rank) + w_dense / (60.0 + rank)`, sorts by `(score desc, segment_idx asc, local_id asc)`, truncates to `k`, and packs the caller's `out: &mut [QueryHit]` buffer (returning `QueryError::BufferTooSmall { required }` if undersized).
+
+## Per-Encoder Fusion Weight Defaults (`W3a`)
+- **`bge-small-en-v1.5`:** `w_lexical = 1.0`, `w_dense = 1.0` (standard RRF; improves over both lexical-only and dense-only on `scifact` and `nfcorpus`).
+- **`StaticEmbedder` (`.krm` v1):** `w_lexical = 1.0`, `w_dense = 0.0` (chosen by `scifact` hybrid `nDCG@10` sweep: `0.6849` at `0.0` vs `0.5930` at `1.0`; held-out `nfcorpus` `0.3228` vs `0.2966`, `fiqa` `0.2478` vs `0.1902`). Input to Phase 2 decision **D-001**.
 
 ## Scratch & Trace Ring
 - `QueryScratch::for_engine(&engine)` preallocates all per-thread bitsets, analyzer buffers, lexical cursors, dense heaps, RRF arrays, and a `4,096`-entry `TraceRing` (`timestamp_ns: u64`, `stage: u16`, `a: u32`, `b: u32`).

@@ -6,6 +6,7 @@ pub const TRACE_RING_CAP: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum TraceStage {
+    QueryStart = 0,
     AllowedSet = 1,
     Analyze = 2,
     Lexical = 3,

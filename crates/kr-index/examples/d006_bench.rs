@@ -224,13 +224,13 @@ fn run_dataset(
     let (truth, p50_a, p99_a) = bench_queries(queries.len(), |qi| {
         search_exact(&dense, &q_i8s[qi], q_scales[qi], None, 100, &mut scratch)
     });
-    println!("| {name} | A-exact | - | 1.0000 | {p50_a:.4} | {p99_a:.4} | 0.00 | 0 |");
+    println!("| {name} | A-exact | - | 1.0000 | 1.0000 | {p50_a:.4} | {p99_a:.4} | 0.00 | 0 |");
     if let (Some(td), Some(qids), Some(dids)) = (trec_dir, qids, doc_ids) {
         write_trec(&td.join(format!("{name}_A.trec")), qids, dids, &truth);
     }
 
-    // B: prefilter oversample 5, 10, 20, 50
-    for os in [5usize, 10, 20, 50] {
+    // B: prefilter oversample 3, 5, 10, 20
+    for os in [3usize, 5, 10, 20] {
         let (hits, p50, p99) = bench_queries(queries.len(), |qi| {
             search_prefilter(
                 &dense,
@@ -243,11 +243,12 @@ fn run_dataset(
                 &mut scratch,
             )
         });
+        let rec10 = recall_at_k(&truth, &hits, 10);
         let rec = recall_at_k(&truth, &hits, 100);
-        println!("| {name} | B-prefilter | os={os} | {rec:.4} | {p50:.4} | {p99:.4} | 0.00 | 0 |");
+        println!("| {name} | B-prefilter | os={os} | {rec10:.4} | {rec:.4} | {p50:.4} | {p99:.4} | 0.00 | 0 |");
         if let (Some(td), Some(qids), Some(dids)) = (trec_dir, qids, doc_ids) {
-            if os == 10 {
-                write_trec(&td.join(format!("{name}_B10.trec")), qids, dids, &hits);
+            if os == 20 {
+                write_trec(&td.join(format!("{name}_B20.trec")), qids, dids, &hits);
             }
         }
     }
@@ -283,10 +284,16 @@ fn run_dataset(
                         &mut scratch,
                     )
                 });
+                let r1_10 = recall_at_k(&truth, &h1, 10);
                 let r1 = recall_at_k(&truth, &h1, 100);
                 println!(
-                    "| {name} | C1-IVF | nlist={nlist},nprobe={nprobe} | {r1:.4} | {p50_1:.4} | {p99_1:.4} | {b_c1:.2} | {extra_c1} |"
+                    "| {name} | C1-IVF | nlist={nlist},nprobe={nprobe} | {r1_10:.4} | {r1:.4} | {p50_1:.4} | {p99_1:.4} | {b_c1:.2} | {extra_c1} |"
                 );
+                if let (Some(td), Some(qids), Some(dids)) = (trec_dir, qids, doc_ids) {
+                    if nprobe == 128 {
+                        write_trec(&td.join(format!("{name}_C1.trec")), qids, dids, &h1);
+                    }
+                }
 
                 let (h2, p50_2, p99_2) = bench_queries(queries.len(), |qi| {
                     ivf_c2.search(
@@ -300,9 +307,10 @@ fn run_dataset(
                         &mut scratch,
                     )
                 });
+                let r2_10 = recall_at_k(&truth, &h2, 10);
                 let r2 = recall_at_k(&truth, &h2, 100);
                 println!(
-                    "| {name} | C2-IVF-contig | nlist={nlist},nprobe={nprobe} | {r2:.4} | {p50_2:.4} | {p99_2:.4} | {b_c2:.2} | {extra_c2} |"
+                    "| {name} | C2-IVF-contig | nlist={nlist},nprobe={nprobe} | {r2_10:.4} | {r2:.4} | {p50_2:.4} | {p99_2:.4} | {b_c2:.2} | {extra_c2} |"
                 );
             }
         }
@@ -331,13 +339,17 @@ fn run_dataset(
                     &mut scratch,
                 )
             });
+            let rec10 = recall_at_k(&truth, &hits, 10);
             let rec = recall_at_k(&truth, &hits, 100);
             println!(
-                    "| {name} | D-HNSW | M={m},efc={efc},ef={efs} | {rec:.4} | {p50:.4} | {p99:.4} | {b_s:.2} | {extra} |"
+                    "| {name} | D-HNSW | M={m},efc={efc},ef={efs} | {rec10:.4} | {rec:.4} | {p50:.4} | {p99:.4} | {b_s:.2} | {extra} |"
                 );
             if let (Some(td), Some(qids), Some(dids)) = (trec_dir, qids, doc_ids) {
                 if m == 16 && efc == 100 && efs == 128 {
                     write_trec(&td.join(format!("{name}_D16_128.trec")), qids, dids, &hits);
+                }
+                if m == 32 && efc == 200 && efs == 256 {
+                    write_trec(&td.join(format!("{name}_D32_256.trec")), qids, dids, &hits);
                 }
             }
         }
@@ -352,12 +364,12 @@ fn main() {
     }
     let cache_root = Path::new("bench/baselines/.cache/embeddings");
 
-    let mut combined_real = Vec::new();
-    println!("| Dataset | Candidate | Config | Recall@100 | p50 (ms) | p99 (ms) | Build (s) | Extra Bytes |");
-    println!("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |");
+    let mut scale_source = Vec::new();
+    println!("| Dataset | Candidate | Config | Recall@10 | Recall@100 | p50 (ms) | p99 (ms) | Build (s) | Extra Bytes |");
+    println!("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |");
 
     let only_1m = std::env::var("KR_ONLY_1M").as_deref() == Ok("1");
-    for ds in ["scifact", "nfcorpus"] {
+    for ds in ["scifact", "nfcorpus", "fiqa"] {
         let Some(cdir) = find_dataset_cache(cache_root, ds) else {
             eprintln!("WARN: missing cache for {ds}");
             continue;
@@ -369,7 +381,9 @@ fn main() {
             .chunks_exact(dim)
             .map(|c| c.to_vec())
             .collect();
-        combined_real.extend(doc_vecs.iter().cloned());
+        if ds == "fiqa" || scale_source.is_empty() {
+            scale_source = doc_vecs.clone();
+        }
 
         if only_1m {
             continue;
@@ -398,14 +412,14 @@ fn main() {
         );
     }
 
-    if !combined_real.is_empty() {
+    if !scale_source.is_empty() {
         if !only_1m {
-            let (v100k, q100k) = build_synthetic_scale(&combined_real, 100_000, 0x100_000);
+            let (v100k, q100k) = build_synthetic_scale(&scale_source, 100_000, 0x100_000);
             run_dataset("scale-100k", &v100k, &q100k, None, None, None, false);
         }
 
         if std::env::var("KR_SKIP_1M").as_deref() != Ok("1") {
-            let (v1m, q1m) = build_synthetic_scale(&combined_real, 1_000_000, 0x1_000_000);
+            let (v1m, q1m) = build_synthetic_scale(&scale_source, 1_000_000, 0x1_000_000);
             run_dataset("scale-1M", &v1m, &q1m, None, None, None, true);
         }
     }

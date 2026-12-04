@@ -405,3 +405,40 @@ fn test_crc32c_matches_c_kernel() {
         assert_eq!(crc32c(0, &buf), kr_kernels::crc32c(0, &buf));
     }
 }
+
+#[test]
+fn test_raw_section_v1_1_roundtrip_and_fuzz() {
+    let mut b = SegmentBuilder::new(8).fixed_time(7).fixed_id(9);
+    b.add_chunk(ChunkInput {
+        external_id: "d0",
+        text: "alpha",
+        title: None,
+        token_count: 1,
+        vector: None,
+        group_ids: &[],
+        is_public: true,
+        tombstoned: false,
+        columns: &[],
+    })
+    .unwrap();
+    let payload = vec![1u8, 2, 3, 4, 5, 6];
+    b.add_raw_section(kr_format::SEC_HNSW, 0, 1, 32, payload.clone());
+    let bytes = b.build_to_vec().unwrap();
+    let seg = Segment::from_bytes(&bytes).unwrap();
+    seg.verify_full().unwrap();
+    assert_eq!(seg.header().minor, 1);
+    let raw = seg.raw_section(kr_format::SEC_HNSW).unwrap();
+    assert_eq!(raw.bytes, payload.as_slice());
+
+    // Mutating any byte inside SEC_HNSW must fail verify_full()
+    let off = seg
+        .sections()
+        .iter()
+        .find(|e| e.sec_type == kr_format::SEC_HNSW)
+        .unwrap()
+        .offset as usize;
+    let mut bad = bytes.clone();
+    bad[off] ^= 0xFF;
+    let seg_bad = Segment::from_bytes(&bad).unwrap();
+    assert!(seg_bad.verify_full().is_err());
+}

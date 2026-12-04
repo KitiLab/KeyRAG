@@ -173,6 +173,13 @@ Let `n = header.num_chunks`.
 - `count = n`, `aux = d`.
 - Payload: `[f32; n * d]` row-major unpadded IEEE-754 little-endian floats.
 
+### Type `32`: `SEC_HNSW` (optional ANN graph, sets header `minor = 1`)
+- `count = n`, `aux = m`.
+- Payload:
+  - `m: u32`, `m0: u32`, `ef_construction: u32`, `max_level: u32`, `n: u32`, `entry_point_plus_1: u32` (`0` = `None`, `id + 1` = `Some(id)`).
+  - `node_levels: [u8; n]`.
+  - When `entry_point_plus_1 != 0`, for each level `0..=max_level`: `offsets: [u32; n + 1]`, `nbrs_len: u32`, `neighbors: [u32; nbrs_len]`.
+
 ## 7. Roaring-Style Compressed Bitmap Serialization
 
 Used by `TOMBSTONES` (10) and `PERMS` (11):

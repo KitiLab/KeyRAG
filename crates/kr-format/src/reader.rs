@@ -26,6 +26,7 @@ pub const SEC_PERMS: u32 = 11;
 pub const SEC_COLUMNS: u32 = 12;
 pub const SEC_SEG_META: u32 = 13;
 pub const SEC_VEC_F32: u32 = 14;
+pub const SEC_HNSW: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentHeader {

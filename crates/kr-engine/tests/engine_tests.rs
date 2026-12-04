@@ -278,6 +278,8 @@ fn test_engine_differential_500_random_indexes() {
             mode,
             lexical_candidates: 100,
             dense_candidates: 100,
+            w_lexical: 1.0,
+            w_dense: 1.0,
         };
         let mut out = vec![QueryHit::with_capacity(32); k];
         let got_n = engine.query(&spec, &mut scratch, &mut out).unwrap();

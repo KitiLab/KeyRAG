@@ -22,6 +22,6 @@ pub use crc32c::crc32c;
 pub use error::FormatError;
 pub use mmap::Mmap;
 pub use reader::{
-    ColumnValue, RawSection, SectionEntry, SegMeta, Segment, SegmentHeader, VecI8Header,
+    ColumnValue, RawSection, SectionEntry, SegMeta, Segment, SegmentHeader, VecI8Header, SEC_HNSW,
 };
 pub use writer::{ChunkInput, SegmentBuilder};

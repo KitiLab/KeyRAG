@@ -1090,7 +1090,7 @@ impl HnswIndex {
                     &mut scratch,
                 );
                 let max_deg = if l == 0 { m0 } else { m };
-                let selected: Vec<u32> = cands.iter().take(max_deg).map(|h| h.doc_id).collect();
+                let selected = select_neighbors_heuristic(dense, id as u32, &cands, max_deg);
                 if let Some(list) = adj.get_mut(l).and_then(|v| v.get_mut(id)) {
                     *list = selected.clone();
                 }
@@ -1125,13 +1125,15 @@ impl HnswIndex {
                             &nlist_copy,
                             &mut scores,
                         );
-                        let mut paired: Vec<(u32, f32)> =
-                            nlist_copy.into_iter().zip(scores).collect();
-                        paired.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                        paired.truncate(max_deg);
+                        let mut paired: Vec<DenseHit> = nlist_copy
+                            .into_iter()
+                            .zip(scores)
+                            .map(|(doc_id, score)| DenseHit { doc_id, score })
+                            .collect();
+                        paired.sort_by(hit_cmp_desc);
+                        let kept = select_neighbors_heuristic(dense, nb, &paired, max_deg);
                         if let Some(nlist) = adj.get_mut(l).and_then(|v| v.get_mut(nb as usize)) {
-                            nlist.clear();
-                            nlist.extend(paired.into_iter().map(|p| p.0));
+                            *nlist = kept;
                         }
                     }
                 }
@@ -1173,6 +1175,150 @@ impl HnswIndex {
         }
     }
 
+    pub fn write_into_segment_builder(
+        &self,
+        sb: &mut kr_format::SegmentBuilder,
+    ) -> Result<(), FormatError> {
+        let n = self.node_levels.len() as u64;
+        sb.add_raw_section(kr_format::SEC_HNSW, 0, n, self.m as u64, self.to_bytes());
+        Ok(())
+    }
+
+    pub fn from_segment(seg: &Segment) -> Result<Option<Self>, FormatError> {
+        let Some(sec) = seg.raw_section(kr_format::SEC_HNSW) else {
+            return Ok(None);
+        };
+        Self::from_bytes(sec.bytes).map(Some)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let n = self.node_levels.len();
+        let levels = if self.entry_point.is_none() {
+            0
+        } else {
+            self.level_offsets.len()
+        };
+        let mut out = Vec::with_capacity(24 + n + levels * ((n + 1) * 4 + 4));
+        out.extend_from_slice(&(self.m as u32).to_le_bytes());
+        out.extend_from_slice(&(self.m0 as u32).to_le_bytes());
+        out.extend_from_slice(&(self.ef_construction as u32).to_le_bytes());
+        out.extend_from_slice(&(self.max_level as u32).to_le_bytes());
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        let ep1 = self.entry_point.map_or(0u32, |id| id.saturating_add(1));
+        out.extend_from_slice(&ep1.to_le_bytes());
+        out.extend_from_slice(&self.node_levels);
+        if levels > 0 {
+            for (offs, nbrs) in self.level_offsets.iter().zip(self.level_neighbors.iter()) {
+                for &o in offs {
+                    out.extend_from_slice(&o.to_le_bytes());
+                }
+                out.extend_from_slice(&(nbrs.len() as u32).to_le_bytes());
+                for &nb in nbrs {
+                    out.extend_from_slice(&nb.to_le_bytes());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, FormatError> {
+        let read_u32 = |off: usize| -> Result<u32, FormatError> {
+            let s = bytes
+                .get(off..off + 4)
+                .ok_or(FormatError::SectionMalformed("SEC_HNSW truncated"))?;
+            let arr: [u8; 4] = s
+                .try_into()
+                .map_err(|_| FormatError::SectionMalformed("SEC_HNSW u32"))?;
+            Ok(u32::from_le_bytes(arr))
+        };
+        if bytes.len() < 24 {
+            return Err(FormatError::SectionMalformed("SEC_HNSW header too short"));
+        }
+        let m = read_u32(0)? as usize;
+        let m0 = read_u32(4)? as usize;
+        let ef_construction = read_u32(8)? as usize;
+        let max_level = read_u32(12)? as usize;
+        let n = read_u32(16)? as usize;
+        let ep1 = read_u32(20)?;
+        let entry_point = if ep1 == 0 {
+            None
+        } else {
+            let ep = ep1 - 1;
+            if (ep as usize) >= n {
+                return Err(FormatError::SectionMalformed("SEC_HNSW entry_point OOB"));
+            }
+            Some(ep)
+        };
+        let mut pos = 24usize;
+        let lvls = bytes
+            .get(pos..pos + n)
+            .ok_or(FormatError::SectionMalformed(
+                "SEC_HNSW node_levels truncated",
+            ))?
+            .to_vec();
+        pos += n;
+        if entry_point.is_none() {
+            return Ok(Self {
+                m,
+                m0,
+                ef_construction,
+                entry_point: None,
+                max_level: 0,
+                node_levels: lvls,
+                level_offsets: Vec::new(),
+                level_neighbors: Vec::new(),
+            });
+        }
+        let mut max_node_lvl = 0usize;
+        for &l in &lvls {
+            max_node_lvl = max_node_lvl.max(usize::from(l));
+        }
+        let num_levels = max_node_lvl.max(max_level) + 1;
+        let mut level_offsets = Vec::with_capacity(num_levels);
+        let mut level_neighbors = Vec::with_capacity(num_levels);
+        for _ in 0..num_levels {
+            let mut offs = Vec::with_capacity(n + 1);
+            let mut prev = 0u32;
+            for i in 0..=n {
+                let v = read_u32(pos)?;
+                pos += 4;
+                if (i == 0 && v != 0) || v < prev {
+                    return Err(FormatError::SectionMalformed("SEC_HNSW invalid offsets"));
+                }
+                prev = v;
+                offs.push(v);
+            }
+            let nbr_len = read_u32(pos)? as usize;
+            pos += 4;
+            if offs.last().copied().unwrap_or(0) as usize != nbr_len {
+                return Err(FormatError::SectionMalformed(
+                    "SEC_HNSW offset/len mismatch",
+                ));
+            }
+            let mut nbrs = Vec::with_capacity(nbr_len);
+            for _ in 0..nbr_len {
+                let nb = read_u32(pos)?;
+                pos += 4;
+                if (nb as usize) >= n {
+                    return Err(FormatError::SectionMalformed("SEC_HNSW neighbor id OOB"));
+                }
+                nbrs.push(nb);
+            }
+            level_offsets.push(offs);
+            level_neighbors.push(nbrs);
+        }
+        Ok(Self {
+            m,
+            m0,
+            ef_construction,
+            entry_point,
+            max_level,
+            node_levels: lvls,
+            level_offsets,
+            level_neighbors,
+        })
+    }
+
     pub fn extra_bytes(&self) -> usize {
         let mut total = self.node_levels.len();
         for o in &self.level_offsets {
@@ -1209,11 +1355,38 @@ impl HnswIndex {
         k: usize,
         scratch: &mut DenseScratch,
     ) -> Vec<DenseHit> {
+        let mut out = Vec::with_capacity(k);
+        self.search_into(
+            dense,
+            q_i8,
+            qscale,
+            ef_search,
+            allowed_bitset,
+            k,
+            scratch,
+            &mut out,
+        );
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_into(
+        &self,
+        dense: &DenseView<'_>,
+        q_i8: &[i8],
+        qscale: f32,
+        ef_search: usize,
+        allowed_bitset: Option<&[u64]>,
+        k: usize,
+        scratch: &mut DenseScratch,
+        out: &mut Vec<DenseHit>,
+    ) {
+        out.clear();
         let Some(entry) = self.entry_point else {
-            return Vec::new();
+            return;
         };
         if k == 0 || dense.n_rows == 0 {
-            return Vec::new();
+            return;
         }
 
         let mut curr = entry;
@@ -1340,17 +1513,12 @@ impl HnswIndex {
             }
         }
 
-        let mut hits: Vec<DenseHit> = scratch
-            .res_heap
-            .drain()
-            .map(|c| DenseHit {
-                doc_id: c.doc_id,
-                score: c.score,
-            })
-            .collect();
-        hits.sort_by(hit_cmp_desc);
-        hits.truncate(k);
-        hits
+        out.extend(scratch.res_heap.drain().map(|c| DenseHit {
+            doc_id: c.doc_id,
+            score: c.score,
+        }));
+        out.sort_unstable_by(hit_cmp_desc);
+        out.truncate(k);
     }
 }
 
@@ -1367,6 +1535,70 @@ fn score_one(dense: &DenseView<'_>, q_i8: &[i8], qscale: f32, row_id: u32) -> f3
         &mut out,
     );
     out[0]
+}
+
+/// HNSW Algorithm 4 (`SELECT-NEIGHBORS-HEURISTIC` with `keepPrunedConnections`).
+/// `cands` must be sorted by descending similarity to `self_id`.
+fn select_neighbors_heuristic(
+    dense: &DenseView<'_>,
+    self_id: u32,
+    cands: &[DenseHit],
+    max_deg: usize,
+) -> Vec<u32> {
+    let mut selected: Vec<u32> = Vec::with_capacity(max_deg);
+    let mut pruned: Vec<u32> = Vec::new();
+    let mut pair_scores: Vec<f32> = Vec::with_capacity(max_deg);
+
+    for &cand in cands {
+        if cand.doc_id == self_id {
+            continue;
+        }
+        if selected.len() >= max_deg {
+            break;
+        }
+        let mut keep = true;
+        if !selected.is_empty() {
+            let e_start = (cand.doc_id as usize) * dense.padded_dim;
+            let e_i8 = dense
+                .rows_i8
+                .get(e_start..e_start + dense.padded_dim)
+                .unwrap_or(&[]);
+            let e_scale = dense
+                .scales
+                .get(cand.doc_id as usize)
+                .copied()
+                .unwrap_or(1.0);
+            pair_scores.resize(selected.len(), 0.0);
+            score_rows_slice(
+                e_i8,
+                e_scale,
+                dense.rows_i8,
+                &dense.scales,
+                dense.padded_dim,
+                &selected,
+                &mut pair_scores,
+            );
+            for &sim_er in &pair_scores {
+                if sim_er >= cand.score {
+                    keep = false;
+                    break;
+                }
+            }
+        }
+        if keep {
+            selected.push(cand.doc_id);
+        } else {
+            pruned.push(cand.doc_id);
+        }
+    }
+
+    for id in pruned {
+        if selected.len() >= max_deg {
+            break;
+        }
+        selected.push(id);
+    }
+    selected
 }
 
 fn search_layer_adj(

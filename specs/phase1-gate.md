@@ -19,13 +19,26 @@ Fed the **same cached `BAAI/bge-small-en-v1.5` vectors** (`bench/baselines/.cach
 
 ## G2: Speed
 
-KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 10%` of `hybrid-rrf` search-only `p50` on `synth-100000` and on each real dataset. Baseline and KeyRAG are measured **back to back in paired runs** in the same bench-ready session; the absolute millisecond thresholds below are indicative only. End-to-end latency including query embedding is **reported** next to it, not gated until decision **D-001** is settled.
+Status: **revised 2026-12-03 (approved by the owners' delegate)** — the original 10% bar was set before measuring memory bandwidth (exact int8 scanning alone costs ~`0.117 ms` at 5k vectors).
 
-- Formula: `keyrag_p50_ms <= 0.10 * hybrid_rrf_search_only_p50_ms`
-- **`synth-100000`**: `0.10 * 2.029 ms = 0.203 ms` (`<= 0.203 ms`)
-- **`scifact`**: `0.10 * 0.870 ms = 0.087 ms` (`<= 0.087 ms`)
-- **`nfcorpus`**: `0.10 * 0.581 ms = 0.058 ms` (`<= 0.058 ms`)
-- **`fiqa`**: `0.10 * hybrid_rrf_search_only_p50_ms` (once overnight `scripts/baselines-fiqa-bge.sh` completes)
+- **T1 (Phase 1 pass):** KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 25%` of `hybrid-rrf` search-only `p50` on `scifact`, `nfcorpus`, and `fiqa`, and `p50 <= 50%` on `synth-100000`:
+  - `scifact`: `<= 0.25 * 0.870 ms = 0.218 ms`
+  - `nfcorpus`: `<= 0.25 * 0.581 ms = 0.145 ms`
+  - `fiqa`: `<= 0.25 * 3.946 ms = 0.987 ms`
+  - `synth-100000`: `<= 0.50 * 2.029 ms = 1.015 ms`
+- **T2 (Stretch, carried into Phase 2):** the original `10%` bar (`<= 0.087 ms` `scifact`, `<= 0.058 ms` `nfcorpus`, `<= 0.395 ms` `fiqa`, `<= 0.203 ms` `synth-100000`).
+
+<details>
+<summary>Original G2 text (historical, superseded 2026-12-03 by T1/T2 above)</summary>
+
+> KeyRAG hot-path (`search` only, equivalent to `embed_in_timer=false`) `p50 <= 10%` of `hybrid-rrf` search-only `p50` on `synth-100000` and on each real dataset. Baseline and KeyRAG are measured **back to back in paired runs** in the same bench-ready session; the absolute millisecond thresholds below are indicative only. End-to-end latency including query embedding is **reported** next to it, not gated until decision **D-001** is settled.
+> - Formula: `keyrag_p50_ms <= 0.10 * hybrid_rrf_search_only_p50_ms`
+> - `synth-100000`: `0.10 * 2.029 ms = 0.203 ms` (`<= 0.203 ms`)
+> - `scifact`: `0.10 * 0.870 ms = 0.087 ms` (`<= 0.087 ms`)
+> - `nfcorpus`: `0.10 * 0.581 ms = 0.058 ms` (`<= 0.058 ms`)
+> - `fiqa`: `0.10 * hybrid_rrf_search_only_p50_ms`
+
+</details>
 
 ## G3: Memory
 

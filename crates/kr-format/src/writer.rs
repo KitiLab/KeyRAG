@@ -436,8 +436,13 @@ impl SegmentBuilder {
         };
         let seg_id = self.fixed_id.unwrap_or(0x4B52_5345_475F_3031);
         let created_ms = self.fixed_time.unwrap_or(0);
+        let minor = if secs.iter().any(|s| s.sec_type >= 32) {
+            1
+        } else {
+            0
+        };
         write_hdr_u16(&mut hdr, 8, 1);
-        write_hdr_u16(&mut hdr, 10, 0);
+        write_hdr_u16(&mut hdr, 10, minor);
         write_hdr_u32(&mut hdr, 12, flags);
         write_hdr_u64(&mut hdr, 16, seg_id);
         write_hdr_u64(&mut hdr, 24, created_ms);
