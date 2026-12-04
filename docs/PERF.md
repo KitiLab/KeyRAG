@@ -53,3 +53,26 @@
 | `bge` (`scifact`) | Info only (untuned) | 0.6849 | 0.7026 | 0.7161 | 0.7193 | **0.7300** | `w_dense = 1.0` |
 | `bge` (`nfcorpus`) | Info only (untuned) | 0.3224 | 0.3441 | 0.3553 | 0.3631 | **0.3635** | `w_dense = 1.0` |
 | `bge` (`fiqa`) | Info only (untuned) | 0.2478 | 0.2864 | 0.3135 | 0.3394 | **0.3630** | `w_dense = 1.0` |
+
+## Index Open Time (W3c)
+
+- **Readiness:** `NOT READY` (`ac_online=True`, `governor=powersave`, `load_avg1=0.76`, `pkg_temp_c=74.0`; the governor cannot be changed without `sudo`, so the numbers below are flagged)
+- **Command:** `cargo run --release --locked -p kr-engine --example open_bench -- target/bench-open-<scale> <chunks>` (single thread; the index is built once and reused, so the second and later runs measure the open only)
+- **Corpus:** synthetic documents of eight dimensions, one chunk each; the index is written by the engine itself, not by the bench harness.
+
+| Chunks | Build (s) | Open (s), warm | Read-only open (s), warm | Segments | Index bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| `10,000` | `0.2` | `0.0013` | `0.0002` | 1 | `2,353,674` |
+| `100,000` | `2.6` | `0.0102` | `0.0025` | 3 | `17,072,284` |
+| `1,000,000` | `50.2` | `0.1266` | `0.1176` | 9 | `160,597,199` |
+
+The open of one million chunks takes `126.6 ms` warm and `234.7 ms` on the
+first open after the build, when the page cache is still cold. The read-only
+open (`IndexHandle::open_read_only`) takes `117.6 ms` and skips the write
+lock and the write-ahead log replay. The cost is dominated by reading and
+quantizing the vector sections of the nine segments; it grows linearly with
+the chunk count.
+
+Repeated runs of the one million chunk index (`open_seconds`): `0.1226`,
+`0.1337`, `0.1296`, `0.1266`. Repeated runs of the one hundred thousand chunk
+index: `0.0109`, `0.0111`, `0.0099`, `0.0102`.
