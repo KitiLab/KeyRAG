@@ -179,7 +179,11 @@ const INVALID_DOCS: &[&str] = &[
 
 fn expect_err(input: &str) -> JsonError {
     match parse_json(input) {
-        Ok(v) => panic!("expected a parse error for {:?}, got {}", input, to_json_string(&v)),
+        Ok(v) => panic!(
+            "expected a parse error for {:?}, got {}",
+            input,
+            to_json_string(&v)
+        ),
         Err(e) => e,
     }
 }
@@ -247,7 +251,12 @@ fn every_invalid_document_is_rejected() {
                     e.offset,
                     doc.len()
                 );
-                assert!(!e.msg.is_empty(), "invalid doc #{} {:?} gave no message", i, doc);
+                assert!(
+                    !e.msg.is_empty(),
+                    "invalid doc #{} {:?} gave no message",
+                    i,
+                    doc
+                );
             }
         }
     }
@@ -288,9 +297,7 @@ fn depth_limit_accepts_exactly_sixty_four_levels() {
         if let Err(e) = parse_json(&doc) {
             panic!(
                 "{} levels of nesting rejected at byte {}: {}",
-                MAX_DEPTH,
-                e.offset,
-                e.msg
+                MAX_DEPTH, e.offset, e.msg
             );
         }
     }
@@ -380,7 +387,10 @@ fn negative_zero_keeps_its_sign() {
 fn non_finite_numbers_serialize_as_null() {
     assert_eq!(to_json_string(&JsonValue::Number(f64::NAN)), "null");
     assert_eq!(to_json_string(&JsonValue::Number(f64::INFINITY)), "null");
-    assert_eq!(to_json_string(&JsonValue::Number(f64::NEG_INFINITY)), "null");
+    assert_eq!(
+        to_json_string(&JsonValue::Number(f64::NEG_INFINITY)),
+        "null"
+    );
 }
 
 #[test]
@@ -389,7 +399,10 @@ fn strings_are_escaped_and_unescaped_symmetrically() {
     let text = to_json_string(&v);
     assert!(text.contains("\\\""), "quote must be escaped");
     assert!(text.contains("\\\\"), "backslash must be escaped");
-    assert!(text.contains("\\u0001"), "control character must be escaped");
+    assert!(
+        text.contains("\\u0001"),
+        "control character must be escaped"
+    );
     match parse_json(&text) {
         Ok(reparsed) => assert_eq!(reparsed, v),
         Err(e) => panic!("escaped string did not round-trip: {}", e),

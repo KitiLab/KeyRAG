@@ -102,7 +102,9 @@ impl JsonValue {
 
     pub fn as_i64(&self) -> Option<i64> {
         match self {
-            Self::Number(x) if x.is_finite() && *x >= (i64::MIN as f64) && *x <= (i64::MAX as f64) => {
+            Self::Number(x)
+                if x.is_finite() && *x >= (i64::MIN as f64) && *x <= (i64::MAX as f64) =>
+            {
                 Some(*x as i64)
             }
             _ => None,
@@ -111,7 +113,9 @@ impl JsonValue {
 
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Self::Number(x) if x.is_finite() && *x >= 0.0 && *x <= (u64::MAX as f64) => Some(*x as u64),
+            Self::Number(x) if x.is_finite() && *x >= 0.0 && *x <= (u64::MAX as f64) => {
+                Some(*x as u64)
+            }
             _ => None,
         }
     }

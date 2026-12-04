@@ -74,6 +74,10 @@ jobs:
           KR_REQUIRE_AVX2: "1"
           KR_REQUIRE_SANITIZERS: "1"
         run: make -C kernels sanitize-test
+      - name: Install pinned toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: Run the C ABI smoke test (gcc and clang)
+        run: bash scripts/ci/run-c-smoke.sh --release
 
   miri:
     name: miri

@@ -10,3 +10,4 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 kr-engine = { path = "../kr-engine" }
 kr-format = { path = "../kr-format" }
+kr-ingest = { path = "../kr-ingest" }

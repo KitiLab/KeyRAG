@@ -8,8 +8,12 @@ extern "C" {
 #endif
 
 #define KR_ABI_VERSION_MAJOR 0
-#define KR_ABI_VERSION_MINOR 1
+#define KR_ABI_VERSION_MINOR 2
 #define KR_ABI_VERSION_PATCH 0
+
+/* Sentinel stored in an optional rank field when the retriever that would
+   fill it produced no candidate for that hit. */
+#define KR_RANK_NONE 0xFFFFFFFFu
 
 typedef struct KrIndex KrIndex;
 
@@ -42,8 +46,15 @@ typedef struct KrStats {
     uint32_t buffer_len;
 } KrStats;
 
+/* Opens or creates an index directory. A non-zero open mode skips the
+   permission checks. On success the handle is written to out_handle. */
 KrStatus kr_open(const char *dir, uint32_t dimension, int32_t open_mode, KrIndex **out_handle);
-void kr_close(KrIndex *handle);
+
+/* Releases an index handle. The handle must not be used afterwards. */
+KrStatus kr_close(KrIndex *handle);
+
+/* Adds a document. A null title means "no title". A null vector with a zero
+   vector_len means "no embedding". */
 KrStatus kr_add(
     KrIndex *handle,
     const char *external_id,
@@ -52,8 +63,21 @@ KrStatus kr_add(
     const float *vector,
     uint32_t vector_len
 );
+
+/* Deletes a document by external id. */
 KrStatus kr_delete(KrIndex *handle, const char *external_id);
+
+/* Rebuilds the in-memory buffer segment and republishes the reader snapshot
+   without writing to disk. */
+KrStatus kr_refresh(KrIndex *handle);
+
+/* Flushes the write buffer to a new segment and commits it to disk. */
 KrStatus kr_flush(KrIndex *handle);
+
+/* Runs a query. The mode is 0 for hybrid, 1 for lexical and 2 for dense.
+   The hits are written into the caller-owned out_hits buffer. When out_cap is
+   too small, the required number of hits is written to out_len, the buffer is
+   left untouched and KR_ERR_BUFFER_TOO_SMALL is returned. */
 KrStatus kr_query(
     const KrIndex *handle,
     const char *text,
@@ -65,10 +89,26 @@ KrStatus kr_query(
     uint32_t out_cap,
     uint32_t *out_len
 );
+
+/* Writes aggregate counters about an index into a caller-owned struct. */
 KrStatus kr_stats(const KrIndex *handle, KrStats *out_stats);
-KrStatus kr_trace_dump(char *out_buf, uint32_t out_cap, uint32_t *out_len);
-void kr_version(uint32_t *major, uint32_t *minor, uint32_t *patch);
+
+/* Writes the trace of the most recent query as a NUL-terminated JSON
+   document into a caller-owned buffer. out_len receives the number of bytes
+   required, including the NUL terminator. When out_cap is too small the
+   buffer is left untouched and KR_ERR_BUFFER_TOO_SMALL is returned. */
+KrStatus kr_trace_dump(const KrIndex *handle, char *out_buf, uint32_t out_cap, uint32_t *out_len);
+
+/* Writes the ABI version triple. All three pointers must be non-null. */
+KrStatus kr_version(uint32_t *major, uint32_t *minor, uint32_t *patch);
+
+/* Verifies an index directory on disk and reports its counters. A null
+   out_stats verifies without reporting. */
 KrStatus kr_verify_index(const char *dir, KrStats *out_stats);
+
+/* Returns the message of a status code. The string is static and must not be
+   freed by the caller. */
+const char *kr_error_string(int32_t status);
 
 #ifdef __cplusplus
 }
