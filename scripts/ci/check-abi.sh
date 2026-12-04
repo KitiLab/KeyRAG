@@ -38,18 +38,29 @@ import sys
 header_path, rust_dir, snapshot_path = sys.argv[1:4]
 header_txt = open(header_path, "r", encoding="utf-8").read()
 
-# 解析头文件中的 kr_* 函数声明（匹配返回类型 + kr_name(...) ;）
-c_fn_re = re.compile(r"\b(kr_[a-z0-9_]+)\s*\([^;]*\)\s*;")
-c_fns = set(c_fn_re.findall(header_txt))
+# 解析头文件中的 kr_* 函数声明（匹配 kr_name(params) ;）
+c_fn_re = re.compile(r"\b(kr_[a-z0-9_]+)\s*\(([^;]*)\)\s*;")
+c_sigs = {}
+for name, args in c_fn_re.findall(header_txt):
+    arg_s = args.strip()
+    c_sigs[name] = 0 if arg_s in ("", "void") else len([a for a in arg_s.split(",") if a.strip()])
+c_fns = set(c_sigs.keys())
 
-# 解析 crates/kr-capi/src/**/*.rs 中的 pub extern "C" fn kr_*
+# 解析 crates/kr-capi/src/**/*.rs 中的 pub extern "C" fn kr_* 及 #[no_mangle]
 rust_fns = set()
-rust_fn_re = re.compile(r'pub\s+extern\s+"C"\s+fn\s+(kr_[a-z0-9_]+)\s*\(')
+rust_sigs = {}
+rust_fn_re = re.compile(r'(#\[no_mangle\]\s*)?pub\s+extern\s+"C"\s+fn\s+(kr_[a-z0-9_]+)\s*\(([^)]*)\)')
 rust_txt_all = []
 for rs in sorted(glob.glob(os.path.join(rust_dir, "**", "*.rs"), recursive=True)):
     txt = open(rs, "r", encoding="utf-8").read()
     rust_txt_all.append(txt)
-    rust_fns.update(rust_fn_re.findall(txt))
+    for no_mangle, name, args in rust_fn_re.findall(txt):
+        if not no_mangle:
+            print(f"FAIL: missing #[no_mangle] on {name}", file=sys.stderr)
+            sys.exit(1)
+        rust_fns.add(name)
+        arg_s = args.strip()
+        rust_sigs[name] = 0 if not arg_s else len([a for a in arg_s.split(",") if a.strip()])
 rust_combined = "\n".join(rust_txt_all)
 
 if c_fns != rust_fns:
@@ -57,6 +68,11 @@ if c_fns != rust_fns:
     only_r = sorted(rust_fns - c_fns)
     print(f"FAIL: ABI function mismatch: only_in_header={only_c}, only_in_rust={only_r}", file=sys.stderr)
     sys.exit(1)
+
+for name in sorted(c_fns):
+    if c_sigs[name] != rust_sigs.get(name):
+        print(f"FAIL: ABI param count mismatch for {name}: header={c_sigs[name]} != rust={rust_sigs.get(name)}", file=sys.stderr)
+        sys.exit(1)
 
 def parse_c_triple(txt):
     vals = {}
