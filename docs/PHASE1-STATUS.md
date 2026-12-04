@@ -1,9 +1,9 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W3b` (`phase1/wp3b-lifecycle`) — index lifecycle
-- **Last Updated (UTC):** `2026-12-04T04:30:00Z`
+- **Current Sub-Milestone:** `W3c` (`phase1/wp3c-api-cli`) — C ABI, Rust facade, CLI
+- **Last Updated (UTC):** `2026-12-04T09:10:00Z`
 
-## Verified Merge Commits on `main` (PRs #24–#33)
+## Verified Merge Commits on `main` (PRs #24–#35)
 
 | PR | Branch / Milestone | Merge Commit (`main`) | Verified on `main` |
 | :--- | :--- | :--- | :--- |
@@ -17,19 +17,41 @@
 | `#31` | W2d: static encoder | `0f2ff5946f2e8d483d9184bda7b2fc005660db28` | `git branch --contains` (`main`) |
 | `#32` | W2e: query engine | `a84dfa83923ca1b228d66cf3e65dd9862331c74b` | `git branch --contains` (`main`) |
 | `#33` | FiQA bge-small baselines | `ce055e1c5fe7ee3a8d4336c9d3d6f8dab29297f0` | `git branch --contains` (`main`) |
+| `#34` | W3a: perf, D-006 redo, fusion | `64b441fc5009ab1490f1fa3e9564f11d1f93cfa3` | `git branch --contains` (`main`) |
+| `#35` | W3b: index lifecycle | `e3c3a98dab80e2b7076ef671ba39718e1d5702ff` | `git branch --contains` (`main`) |
 
 ## Work Package 3 (`performance, lifecycle, delivery, gate`)
 
 | Sub-Milestone | Branch | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | Merged (`#34`) | MaxScore lexical, HNSW heuristic fix + `SEC_HNSW` (v1.1), ADR-0008, fusion weights, Gate G2 T1/T2 |
-| W3b: index lifecycle | `phase1/wp3b-lifecycle` | Complete (PR pending) | `mmap_lock.rs`, `lifecycle.rs` (WAL, `KR_FAULT_AT` 1..14, tiered merge, `Arc` snapshots, concurrency) |
-| W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | Pending | — |
+| W3b: index lifecycle | `phase1/wp3b-lifecycle` | Merged (`#35`) | `mmap_lock.rs`, `lifecycle.rs` (WAL, `KR_FAULT_AT` 1..14, tiered merge, `Arc` snapshots, concurrency) |
+| W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | In progress | In-tree JSON module, `kr-capi` (ABI 0.2.0), ABI checker with signature checks, C smoke test, `crates/keyrag`, `crates/kr-cli` |
 | W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Pending | — |
+
+## W3b Evidence
+
+The fault-injection, torn-WAL and concurrency evidence of the index lifecycle
+is produced by the test suite of `crates/kr-engine` and was re-measured
+on this machine. Every number below was copied from the output of the command
+shown.
+
+| Evidence | Command | Result |
+| :--- | :--- | :--- |
+| Fault injection, all 14 steps | `cargo test --offline -p kr-engine --test lifecycle_tests -- --exact test_fault_injection_steps_1_to_14` | `ok. 1 passed; 0 failed` (0.06 s) |
+| Torn WAL, every byte offset | `cargo test --offline -p kr-engine --test lifecycle_tests -- --exact test_torn_wal_recovery_every_byte_offset` | `ok. 1 passed; 0 failed` (0.09 s) |
+| Concurrency, 4 readers and 1 writer | `cargo test --offline -p kr-engine --test lifecycle_tests -- --exact test_concurrency_4_readers_1_writer` | `ok. 1 passed; 0 failed` (20.01 s) |
+| Tiered merge of 8 segments | `cargo test --offline -p kr-engine --test lifecycle_tests -- --exact test_tiered_merge_8_segments` | `ok. 1 passed; 0 failed` (0.01 s) |
+| Whole lifecycle suite | `cargo test --offline -p kr-engine --test lifecycle_tests -- --test-threads=1` | `ok. 8 passed; 0 failed` (20.13 s) |
+
+The 14 fault-injection steps are driven by the `KR_FAULT_AT` environment
+variable (`crates/kr-engine/src/lifecycle.rs`), which aborts the flush at
+a named point. Each step runs in a child process that is expected to die; the
+test then reopens the index and checks that the committed state is intact.
 
 ## Resume Commands
 
 ```bash
 git checkout main && git pull --ff-only
-# Ready for Phase 1 Work Package 2 (search core)
+# Next: W3d, the benchmark adapter and the gate runs
 ```
