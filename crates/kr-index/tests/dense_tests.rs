@@ -292,8 +292,10 @@ fn test_hnsw_clustered_copies_connectivity_and_recall() {
 
 #[test]
 fn test_hnsw_segment_roundtrip_and_search() {
-    let dim = 64usize;
-    let n = 40usize;
+    let dim = if cfg!(miri) { 16usize } else { 64usize };
+    let n = if cfg!(miri) { 8usize } else { 40usize };
+    let efc = if cfg!(miri) { 16usize } else { 64usize };
+    let m = if cfg!(miri) { 8usize } else { 16usize };
     let mut rng = Xr64(0x1122_3344_5566_7788);
     let mut sb = kr_format::SegmentBuilder::new(dim)
         .fixed_time(1)
@@ -320,20 +322,21 @@ fn test_hnsw_segment_roundtrip_and_search() {
     let tmp = sb.build_to_vec().unwrap();
     let seg_tmp = Segment::from_bytes(&tmp).unwrap();
     let dense = DenseView::from_segment(&seg_tmp).unwrap();
-    let hnsw = HnswIndex::build(&dense, 16, 64, 42);
+    let hnsw = HnswIndex::build(&dense, m, efc, 42);
     let raw = hnsw.to_bytes();
     assert!(HnswIndex::from_bytes(&raw[..raw.len().min(10)]).is_err());
-    sb.add_raw_section(kr_format::SEC_HNSW, 0, n as u64, 16, raw);
+    sb.add_raw_section(kr_format::SEC_HNSW, 0, n as u64, m as u64, raw);
     let bytes = sb.build_to_vec().unwrap();
     let seg = Segment::from_bytes(&bytes).unwrap();
     assert_eq!(seg.header().minor, 1);
     let decoded = HnswIndex::from_segment(&seg).unwrap().unwrap();
-    let mut s1 = DenseScratch::new(dense.padded_dim, dense.bin_stride, 32, n);
-    let mut s2 = DenseScratch::new(dense.padded_dim, dense.bin_stride, 32, n);
+    let ef = if cfg!(miri) { 16usize } else { 32usize };
+    let mut s1 = DenseScratch::new(dense.padded_dim, dense.bin_stride, ef, n);
+    let mut s2 = DenseScratch::new(dense.padded_dim, dense.bin_stride, ef, n);
     let q = vec![0.5f32; dim];
     let qscale = quantize_query_i8(&q, dense.padded_dim, &mut s1.q_i8);
     let q_i8 = s1.q_i8.clone();
-    let h1 = hnsw.search(&dense, &q_i8, qscale, 32, None, 10, &mut s1);
-    let h2 = decoded.search(&dense, &q_i8, qscale, 32, None, 10, &mut s2);
+    let h1 = hnsw.search(&dense, &q_i8, qscale, ef, None, 10, &mut s1);
+    let h2 = decoded.search(&dense, &q_i8, qscale, ef, None, 10, &mut s2);
     assert_eq!(h1, h2);
 }
