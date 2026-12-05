@@ -14,7 +14,7 @@
 | **G2 (T1)** | Hybrid `p50 <= 25%` of `hybrid-rrf` (`<= 50%` on `synth-100000`) | `scifact` `0.4910 ms` (target `<= 0.218 ms`); `nfcorpus` `0.1459 ms` (`<= 0.145 ms`); `fiqa` `3.4328 ms` (`<= 0.987 ms`); `synth-100000` `1.0793 ms` (`<= 1.015 ms`) | **FAIL** (0/4) |
 | **G2 (T2)** | Stretch `p50 <= 10%` of `hybrid-rrf` | `0.087 / 0.058 / 0.395 / 0.203 ms` | **FAIL** (0/4) |
 | **G3** | Like-for-like `index_bytes <= 1.0x` baseline | `scifact` `5.94 MiB` (`0.52x`); `nfcorpus` `4.30 MiB` (`0.53x`); `fiqa` `49.56 MiB` (`0.43x`); `synth-100000` `84.92 MiB` (`0.43x`) | **PASS** (4/4) |
-| **G4** | Differential, fuzz, fault injection, permissions, zero-alloc, CI | 75 Rust tests, 11M/compiler kernel diff, C smoke ASan+UBSan, 39 harness tests, `ci-ok` green | **PASS** |
+| **G4** | Differential, fuzz, fault injection, permissions, zero-alloc, CI | `83` Rust tests (incl. grouped/principal filtering, kill-9 WAL replay and hostile argv), 11M/compiler kernel diff, C smoke ASan+UBSan, 39 harness tests, `ci-ok` green | **PASS** |
 | **G5** | Reproducibility (`--seed 1234`, `kr_bench validate`) | All 27 runs `status=ok`, `invalid=0`, `rank_stable=true` | **PASS** |
 
 ## 2. Paired Benchmark Results (`--passes 5 --warmup 1 --seed 1234 --k 100`)
@@ -68,10 +68,44 @@
 
 ## 3. Honest Analysis of Gate Misses (G2)
 
-1. **Dense is already fast (`4.6x`–`23.8x` faster than `dense-flat-faiss`):** KeyRAG HNSW (`M=32, ef=64`) achieves `0.0976 ms` (`scifact`), `0.1037 ms` (`nfcorpus`), `0.2527 ms` (`fiqa`), and `0.5408 ms` (`synth-100000`).
+1. **Dense is already fast (`3.1x`–`23.8x` faster than `dense-flat-faiss`):** KeyRAG HNSW (`M=32, ef=64`) achieves `0.0976 ms` (`scifact`), `0.1037 ms` (`nfcorpus`), `0.2527 ms` (`fiqa`), and `0.5408 ms` (`synth-100000`). The paired ratios (`dense-flat-faiss` p50 / KeyRAG p50) are `0.4509/0.0976 = 4.62x` (`scifact`), `0.3175/0.1037 = 3.06x` (`nfcorpus`), `6.0082/0.2527 = 23.78x` (`fiqa`) and `10.6554/0.5408 = 19.70x` (`synth-100000`), so the lower bound is `3.1x`, not `4.6x`.
 2. **Lexical BM25 dominates hybrid latency:** Per-stage profiling in [PERF.md](PERF.md) and the paired lexical runs show lexical search accounts for `85%` of `scifact` (`0.4195 ms` / `0.4910 ms`) and `90%` of `fiqa` (`3.0909 ms` / `3.4328 ms`). On `fiqa`, KeyRAG lexical is `1.75x` slower than `bm25-tantivy` (`3.0909 ms` vs `1.7635 ms`) because common-term posting lists still decode more blocks than Tantivy's block-max WAND/skipping, and lexical + dense execute sequentially on 1 thread.
 3. **`nfcorpus` T1 near-miss:** `0.1459 ms` vs `0.145 ms` (`+0.9 us`) on `NOT READY` (`governor=powersave`).
 4. **Synthetic `hash384` quality gap:** `synth-100000` `keyrag` lexical (`0.3147` vs `0.3494`) and hybrid (`0.1797` vs `0.2019`) reflect analyzer/tokenization differences on synthetic topic tokens (`synth-100000` is not part of G1).
+
+### 3.1 G2 Result and Carried Debt
+
+G2 T1 (hybrid `p50 <= 25%` of `hybrid-rrf`; `<= 50%` on `synth-100000`) fails
+on every dataset. The raw paired ratios are:
+
+| Dataset | KeyRAG hybrid `p50` | `hybrid-rrf` `p50` | Ratio | T1 bar | Result |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| `scifact` | `0.4910 ms` | `0.8118 ms` | `0.6049` (`60.5%`) | `<= 25%` | **FAIL** |
+| `nfcorpus` | `0.1459 ms` | `0.5188 ms` | `0.2812` (`28.1%`) | `<= 25%` | **FAIL** |
+| `fiqa` | `3.4328 ms` | `2.2184 ms` | `1.5474` (`154.7%`) | `<= 25%` | **FAIL** |
+| `synth-100000` | `1.0793 ms` | `1.5979 ms` | `0.6754` (`67.5%`) | `<= 50%` | **FAIL** |
+
+T2 (stretch, `<= 10%`) also fails `0/4`. The gates are reported as **FAIL**;
+their thresholds are not changed.
+
+Cause: keyword search accounts for `85%` of `scifact` hybrid time
+(`0.4195 ms` / `0.4910 ms`) and `90%` of `fiqa` hybrid time
+(`3.0909 ms` / `3.4328 ms`). On `fiqa`, KeyRAG lexical is `1.75x` slower than
+`bm25-tantivy` (`3.0909 ms` vs `1.7635 ms`): common-term posting lists still
+decode more blocks than Tantivy's block-max WAND/skipping, and lexical + dense
+execute sequentially on one thread.
+
+Decision: **carry the lexical speed work into Phase 2 after D-001** and keep
+the Phase 1 G2 result as-is. See
+[ADR-0009](decisions/0009-carry-lexical-speed-debt.md). Candidate improvements,
+in priority order:
+
+1. Block-max WAND with tighter upper-bound skipping on high-DF terms.
+2. Quantized impact scores so block maxima fit in cache and comparisons are
+   cheaper.
+3. Tune candidate depth so fewer full postings blocks are decoded for `k = 100`.
+4. Run lexical and dense in parallel on two threads when the candidate graph is
+   large enough to pay the sync cost.
 
 ## 4. Like-for-Like `index_bytes` Definition (G3)
 
@@ -90,14 +124,14 @@
 
 | Suite | Command | Count / Result |
 | :--- | :--- | :--- |
-| Rust workspace tests | `cargo test --workspace --locked` | `75` passed (`kr-capi` 11, `kr-cli` 7, `kr-engine` 12, `kr-format` 8, `kr-index` 9, `kr-ingest` 20, `kr-kernels` 4, `kr-models` 4) |
+| Rust workspace tests | `cargo test --workspace --locked` | `83` passed (`kr-capi` 11, `kr-cli` 11, `kr-engine` 16, `kr-format` 8, `kr-index` 9, `kr-ingest` 19, `kr-kernels` 4, `kr-models` 4, doc 1) |
 | C11 kernel differential (AVX2 vs scalar) | `KR_REQUIRE_AVX2=1 make -C kernels test` | `37` KATs, `1,000,000` cases/kernel, `11,000,000` total/compiler (`gcc` + `clang`) |
 | C11 kernel sanitizers (ASan+UBSan) | `KR_REQUIRE_AVX2=1 KR_REQUIRE_SANITIZERS=1 make -C kernels sanitize-test` | Pass (`c` CI job) |
 | C ABI smoke test (ASan+UBSan) | `KR_REQUIRE_SANITIZERS=1 bash scripts/ci/run-c-smoke.sh` | Pass (`gcc` + `clang`, 100 docs) |
 | JSON RFC 8259 & fuzz | `crates/kr-ingest/tests/json_tests.rs` | `19` tests (`60+` doc table, `20,000` CI / `200,000` local mutation fuzz) |
 | Format fuzz | `crates/kr-format/tests/format_tests.rs` | `20,000` mutation iterations (`50` Miri) |
 | Fault injection & torn WAL | `crates/kr-engine/tests/lifecycle_tests.rs` | `14` `KR_FAULT_AT` steps + torn WAL every byte offset + 4R/1W concurrency |
-| Permissions & zero-alloc | `crates/kr-engine/tests/engine_tests.rs` | `100,000` randomized permission queries (0 leaks) + zero-heap-alloc hot-path test |
+| Permissions & zero-alloc | `engine_tests.rs`, `lifecycle_tests.rs`, `cli_tests.rs`, `c_smoke.c` | `100,000` randomized permission queries (0 leaks); grouped chunks across WAL/flush/merge/reopen/replace/delete and kill -9 replay; CLI and C ABI principal tests; zero-heap-alloc hot-path test |
 | Harness unit tests | `python3 -m unittest discover -s bench/harness/tests -t bench/harness` | `39` passed |
 | Policy & ABI & Shellcheck | `check-policy.sh`, `check-abi.sh`, `shellcheck` | `R1–R9` pass, `12` ABI exports/signatures match, shellcheck clean |
 

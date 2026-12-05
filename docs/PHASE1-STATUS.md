@@ -1,9 +1,9 @@
 # Phase 1 Status
 
-- **Current Sub-Milestone:** `W3d` (`phase1/wp3d-adapter-gate`) — Benchmark adapter and Phase 1 gate (final)
-- **Last Updated (UTC):** `2026-12-04T10:50:00Z`
+- **Current Sub-Milestone:** Phase 1 closing (`phase1/closing`) — review fixes, permission wiring, hostile arguments, owner-run gate script
+- **Last Updated (UTC):** `2026-12-05T00:00:00Z`
 
-## Verified Merge Commits on `main` (PRs #24–#35)
+## Verified Merge Commits on `main` (PRs #24–#37)
 
 | PR | Branch / Milestone | Merge Commit (`main`) | Verified on `main` |
 | :--- | :--- | :--- | :--- |
@@ -19,7 +19,8 @@
 | `#33` | FiQA bge-small baselines | `ce055e1c5fe7ee3a8d4336c9d3d6f8dab29297f0` | `git branch --contains` (`main`) |
 | `#34` | W3a: perf, D-006 redo, fusion | `64b441fc5009ab1490f1fa3e9564f11d1f93cfa3` | `git branch --contains` (`main`) |
 | `#35` | W3b: index lifecycle | `e3c3a98dab80e2b7076ef671ba39718e1d5702ff` | `git branch --contains` (`main`) |
-| `#36` | W3c: C ABI, Rust facade, CLI | `dcc95c6` | `git log -1 main` (`#36`) |
+| `#36` | W3c: C ABI, Rust facade, CLI | `dcc95c69ff81e2497c16031f19c65a72102d032b` | `git log -1 main` (`#36`) |
+| `#37` | W3d: adapter & gate runs | `56cb5a05bff8f842239c028308fc9c4b4fc0ac68` | `gh pr view 37` (MERGED 2026-12-04T11:10:11Z) |
 
 ## Work Package 3 (`performance, lifecycle, delivery, gate`)
 
@@ -28,7 +29,8 @@
 | W3a: perf, D-006 redo, fusion | `phase1/wp3a-performance` | Merged (`#34`) | MaxScore lexical, HNSW heuristic fix + `SEC_HNSW` (v1.1), ADR-0008, fusion weights, Gate G2 T1/T2 |
 | W3b: index lifecycle | `phase1/wp3b-lifecycle` | Merged (`#35`) | `mmap_lock.rs`, `lifecycle.rs` (WAL, `KR_FAULT_AT` 1..14, tiered merge, `Arc` snapshots, concurrency) |
 | W3c: C ABI, Rust facade, CLI | `phase1/wp3c-api-cli` | Merged (`#36`) | In-tree JSON module, `kr-capi` (ABI 0.2.0), ABI checker with signature checks, C smoke test, `crates/keyrag`, `crates/kr-cli` |
-| W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Complete (PR pending) | `keyrag adapter` (`kr-adapter/1`), `bench/baselines/keyrag/adapter.json`, `scripts/dev/make-synth-cache.py`, 27 paired gate runs, `docs/PHASE1-REPORT.md`, `SPEC.md` §6 |
+| W3d: adapter & gate runs | `phase1/wp3d-adapter-gate` | Merged (`#37`) | `keyrag adapter` (`kr-adapter/1`), `bench/baselines/keyrag/adapter.json`, `scripts/dev/make-synth-cache.py`, 27 paired gate runs, `docs/PHASE1-REPORT.md`, `SPEC.md` §6 |
+| Phase 1 closing | `phase1/closing` | In progress | Permission groups through CLI/C ABI/manifest, `args_os` hostile-argument handling, review fixes #38–#44, ABI `0.3.0`, owner-run `scripts/gate-run.sh`, ADR-0009 |
 
 ## W3b Evidence
 
@@ -54,5 +56,8 @@ test then reopens the index and checks that the committed state is intact.
 
 ```bash
 git checkout main && git pull --ff-only
-# Next: W3d, the benchmark adapter and the gate runs
+# Phase 1 is complete. Next: Phase 2, starting with D-001 (encoder) and the
+# lexical speed debt in docs/decisions/0009-carry-lexical-speed-debt.md.
+# Re-measure the gate with the owner-run script when the machine is bench-ready:
+#   scripts/gate-run.sh
 ```
