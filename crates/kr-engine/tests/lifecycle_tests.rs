@@ -29,7 +29,7 @@ fn make_doc(id: &str, text: &str, dim: usize, val: f32) -> AddDoc {
         title: Some(format!("title {id}")),
         text: text.to_string(),
         vector: Some(v),
-        group_ids: vec![1],
+        group_ids: Vec::new(),
         is_public: true,
         columns: vec![("tag".to_string(), OwnedColumnValue::Categorical("a".into()))],
     }
@@ -54,6 +54,136 @@ fn query_ids_mode(h: &IndexHandle, q: &str, dim: usize, mode: SearchMode) -> Vec
 
 fn query_ids(h: &IndexHandle, q: &str, dim: usize) -> Vec<String> {
     query_ids_mode(h, q, dim, SearchMode::Hybrid)
+}
+
+fn query_ids_principal(h: &IndexHandle, q: &str, principal: &[u64]) -> Vec<String> {
+    let snap = h.snapshot_arc();
+    let mut scratch = QueryScratch::for_engine(&snap);
+    let mut out = vec![QueryHit::with_capacity(64); 100];
+    let spec = QuerySpec {
+        text: q,
+        query_vector: None,
+        principal: Some(principal),
+        k: 100,
+        mode: SearchMode::Lexical,
+        ..Default::default()
+    };
+    let n = snap.query(&spec, &mut scratch, &mut out).unwrap();
+    let mut ids: Vec<String> = out[..n].iter().map(|hit| hit.external_id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+fn group_doc(id: &str, text: &str, groups: &[u64]) -> AddDoc {
+    AddDoc {
+        external_id: id.to_string(),
+        title: None,
+        text: text.to_string(),
+        vector: None,
+        group_ids: groups.to_vec(),
+        is_public: groups.is_empty(),
+        columns: Vec::new(),
+    }
+}
+
+#[test]
+fn groups_survive_wal_flush_merge_reopen_replace_and_delete() {
+    let dir = temp_dir("groups");
+    let cfg = LifecycleConfig {
+        dimension: 8,
+        restricted: true,
+        open_mode: false,
+        auto_merge: false,
+        ..Default::default()
+    };
+    let h = IndexHandle::open_or_create(&dir, cfg.clone()).unwrap();
+
+    // WAL only (not flushed): the ADD record must carry the groups.
+    h.add(group_doc("a1", "alpha apple", &[1])).unwrap();
+    h.add(group_doc("a2", "alpha banana", &[1])).unwrap();
+    h.add(group_doc("b1", "alpha cherry", &[2])).unwrap();
+    h.add(group_doc("p1", "alpha public", &[])).unwrap();
+    h.refresh().unwrap();
+    assert_eq!(
+        query_ids_principal(&h, "alpha", &[1]),
+        vec!["a1", "a2", "p1"]
+    );
+    assert_eq!(query_ids_principal(&h, "alpha", &[2]), vec!["b1", "p1"]);
+    assert_eq!(query_ids_principal(&h, "alpha", &[]), vec!["p1"]);
+    assert_eq!(
+        query_ids_principal(&h, "alpha", &[1, 2]),
+        vec!["a1", "a2", "b1", "p1"]
+    );
+
+    h.flush().unwrap();
+    assert_eq!(
+        query_ids_principal(&h, "alpha", &[1]),
+        vec!["a1", "a2", "p1"]
+    );
+
+    // Replace a1 into group 2 and delete a2: the new groups win.
+    h.add(group_doc("a1", "alpha apple", &[2])).unwrap();
+    h.delete("a2").unwrap();
+    h.flush().unwrap();
+    assert_eq!(query_ids_principal(&h, "alpha", &[1]), vec!["p1"]);
+    assert_eq!(
+        query_ids_principal(&h, "alpha", &[2]),
+        vec!["a1", "b1", "p1"]
+    );
+    drop(h);
+
+    let h = IndexHandle::open_or_create(&dir, cfg.clone()).unwrap();
+    assert_eq!(query_ids_principal(&h, "alpha", &[1]), vec!["p1"]);
+    assert_eq!(
+        query_ids_principal(&h, "alpha", &[2]),
+        vec!["a1", "b1", "p1"]
+    );
+
+    // Force a tiered merge: add 8 flushable segments of grouped documents.
+    for seg in 0..8 {
+        for doc in 0..2 {
+            let id = format!("m{seg}-{doc}");
+            let groups = if doc == 0 { &[1u64][..] } else { &[2u64][..] };
+            h.add(group_doc(&id, &format!("alpha {id}"), groups))
+                .unwrap();
+        }
+        h.flush().unwrap();
+    }
+    assert!(h.merge_now().unwrap(), "merge tier must trigger");
+    // After merge every surviving document keeps its own groups.
+    for seg in 0..8 {
+        let one = query_ids_principal(&h, &format!("m{seg}-0 "), &[1]);
+        assert!(one.contains(&format!("m{seg}-0")));
+        let two = query_ids_principal(&h, &format!("m{seg}-1 "), &[2]);
+        assert!(two.contains(&format!("m{seg}-1")));
+        assert!(!one.contains(&format!("m{seg}-1")));
+        assert!(!two.contains(&format!("m{seg}-0")));
+    }
+    drop(h);
+    assert!(verify_dir(&dir).is_ok());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn grouped_chunk_on_an_open_index_is_rejected() {
+    let dir = temp_dir("open-groups");
+    let h = IndexHandle::open_or_create(
+        &dir,
+        LifecycleConfig {
+            dimension: 8,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let err = h
+        .add(group_doc("g1", "alpha", &[1]))
+        .expect_err("grouped chunk on an open index must be rejected");
+    assert!(
+        err.to_string().contains("open index"),
+        "unexpected error: {err}"
+    );
+    drop(h);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(not(miri))]
@@ -271,6 +401,78 @@ fn test_fault_injection_child_entry() {
     h.add(make_doc("d4", "fault four", 8, 1.0)).unwrap();
     // Triggers KR_FAULT_AT inside flush()
     h.flush().unwrap();
+}
+
+/// Child entry for the kill -9 test: writes grouped documents to the WAL
+/// (fsynced per record), signals readiness, then waits to be killed.
+#[cfg(not(miri))]
+#[test]
+fn test_kill9_child_entry() {
+    let Ok(dir_str) = std::env::var("KR_KILL_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir_str);
+    let cfg = LifecycleConfig {
+        dimension: 8,
+        restricted: true,
+        open_mode: false,
+        fsync_policy: FsyncPolicy::PerRecord,
+        auto_merge: false,
+        ..Default::default()
+    };
+    let h = IndexHandle::open_or_create(dir, cfg).unwrap();
+    h.add(group_doc("a1", "alpha apple", &[1])).unwrap();
+    h.add(group_doc("a2", "alpha banana", &[1])).unwrap();
+    h.add(group_doc("b1", "alpha cherry", &[2])).unwrap();
+    fs::write(dir.join("READY"), b"1").unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// A SIGKILL between WAL writes and the next flush loses nothing that was
+/// acknowledged: the ADD records replay with their groups intact.
+#[cfg(not(miri))]
+#[test]
+fn test_kill9_preserves_groups_in_wal_replay() {
+    let dir = temp_dir("kill9");
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(&exe)
+        .args(["--exact", "test_kill9_child_entry", "--nocapture"])
+        .env("KR_KILL_DIR", &dir)
+        .spawn()
+        .unwrap();
+
+    let ready = dir.join("READY");
+    let start = Instant::now();
+    while !ready.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "child did not signal readiness"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let status = std::process::Command::new("kill")
+        .args(["-9", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill -9 must succeed");
+    let _ = child.wait();
+
+    let cfg = LifecycleConfig {
+        dimension: 8,
+        restricted: true,
+        open_mode: false,
+        auto_merge: false,
+        ..Default::default()
+    };
+    let h = IndexHandle::open_or_create(&dir, cfg).unwrap();
+    assert_eq!(query_ids_principal(&h, "alpha", &[1]), vec!["a1", "a2"]);
+    assert_eq!(query_ids_principal(&h, "alpha", &[2]), vec!["b1"]);
+    assert!(query_ids_principal(&h, "alpha", &[]).is_empty());
+    // The WAL-replayed records were never flushed into a segment.
+    assert_eq!(h.stats().unwrap().num_segments, 0);
+    drop(h);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(not(miri))]

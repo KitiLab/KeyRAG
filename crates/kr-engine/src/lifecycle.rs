@@ -29,11 +29,51 @@ pub enum FsyncPolicy {
     PerRecord,
 }
 
+/// Access mode of a persistent index, stored in its manifest.
+///
+/// An open index does not filter by group; a restricted index does, and a
+/// query without a principal is rejected on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccessMode {
+    /// Every query sees every live chunk (the default).
+    #[default]
+    Open,
+    /// Queries filter by principal; a principal is required.
+    Restricted,
+}
+
+impl AccessMode {
+    /// Whether queries may run without a principal.
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Open)
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Restricted => "restricted",
+        }
+    }
+
+    fn from_str(raw: &str) -> Option<Self> {
+        match raw {
+            "open" => Some(Self::Open),
+            "restricted" => Some(Self::Restricted),
+            _ => None,
+        }
+    }
+}
+
 /// Configuration for opening or creating a persistent index directory.
 #[derive(Debug, Clone)]
 pub struct LifecycleConfig {
     pub dimension: usize,
+    /// Whether queries may skip the principal check. Derived from the
+    /// manifest's [`AccessMode`] when an existing index is opened.
     pub open_mode: bool,
+    /// Access mode used when the directory is created. Ignored when an
+    /// existing manifest is found.
+    pub restricted: bool,
     pub buffer_limit: usize,
     pub fsync_policy: FsyncPolicy,
     pub k1: f32,
@@ -49,6 +89,7 @@ impl Default for LifecycleConfig {
         Self {
             dimension: 384,
             open_mode: true,
+            restricted: false,
             buffer_limit: 10_000,
             fsync_policy: FsyncPolicy::OnCommit,
             k1: 1.2,
@@ -119,6 +160,7 @@ struct Manifest {
     analyzer_ver: String,
     k1: f32,
     b: f32,
+    access: AccessMode,
     segments: Vec<ManifestSegEntry>,
     tomb_file: String,
     tomb_len: u64,
@@ -301,6 +343,7 @@ fn encode_manifest(m: &Manifest) -> String {
         );
     }
     let _ = writeln!(s, "tomb {} {} {:08x}", m.tomb_file, m.tomb_len, m.tomb_crc);
+    let _ = writeln!(s, "access {}", m.access.as_str());
     let crc = crc32c(0, s.as_bytes());
     let _ = writeln!(s, "CRC {crc:08x}");
     s
@@ -374,8 +417,21 @@ fn decode_manifest(text: &str) -> Result<Manifest, FormatError> {
         .ok_or(FormatError::SectionMalformed("manifest segments count"))?;
 
     let tomb_idx = 6 + n_segs;
-    if lines.len() != tomb_idx + 2 {
+    // Older manifests have `tomb` + `CRC`; current ones also carry an
+    // `access` line between them. Accept both so Phase 1 indexes stay readable.
+    if lines.len() != tomb_idx + 2 && lines.len() != tomb_idx + 3 {
         return Err(FormatError::SectionMalformed("manifest line count"));
+    }
+    let mut access = AccessMode::Open;
+    if lines.len() == tomb_idx + 3 {
+        let access_line = lines
+            .get(tomb_idx + 1)
+            .ok_or(FormatError::SectionMalformed("manifest access line"))?;
+        let raw = access_line
+            .strip_prefix("access ")
+            .ok_or(FormatError::SectionMalformed("manifest access line"))?;
+        access = AccessMode::from_str(raw.trim())
+            .ok_or(FormatError::SectionMalformed("manifest access mode"))?;
     }
 
     let mut segments = Vec::with_capacity(n_segs);
@@ -443,6 +499,7 @@ fn decode_manifest(text: &str) -> Result<Manifest, FormatError> {
         analyzer_ver,
         k1,
         b,
+        access,
         segments,
         tomb_file,
         tomb_len,
@@ -945,6 +1002,11 @@ impl IndexHandle {
                 analyzer_ver: config.analyzer_ver.clone(),
                 k1: config.k1,
                 b: config.b,
+                access: if config.restricted {
+                    AccessMode::Restricted
+                } else {
+                    AccessMode::Open
+                },
                 segments: Vec::new(),
                 tomb_file: tomb_name,
                 tomb_len: tomb_bytes.len() as u64,
@@ -967,6 +1029,9 @@ impl IndexHandle {
         config.b = manifest.b;
         config.analyzer_id = manifest.analyzer_id.clone();
         config.analyzer_ver = manifest.analyzer_ver.clone();
+        // The manifest is authoritative: a restricted index stays restricted
+        // even when the caller asks for an open handle.
+        config.open_mode = manifest.access.is_open();
 
         let wal_name = wal_filename(manifest.generation);
         let wal_path = dir.join(&wal_name);
@@ -1036,13 +1101,16 @@ impl IndexHandle {
     }
 
     /// Acquires a read-only handle over the last committed state without acquiring `LOCK`.
-    pub fn open_read_only(dir: &Path, open_mode: bool) -> Result<Engine, FormatError> {
-        let (_m, disk_segments, tombstones) = load_committed_state(dir)?;
+    ///
+    /// The access mode comes from the manifest: a restricted index rejects a
+    /// query without a principal.
+    pub fn open_read_only(dir: &Path) -> Result<Engine, FormatError> {
+        let (manifest, disk_segments, tombstones) = load_committed_state(dir)?;
         let extra: Vec<Option<RoaringBitmap>> = disk_segments
             .iter()
             .map(|s| tombstones.get(&s.header().segment_id).cloned())
             .collect();
-        Engine::new_with_tombstones(disk_segments, open_mode, &extra)
+        Engine::new_with_tombstones(disk_segments, manifest.access.is_open(), &extra)
     }
 
     /// Clones the current immutable query snapshot (nanosecond lock) and executes the query.
@@ -1065,7 +1133,14 @@ impl IndexHandle {
     }
 
     /// Adds or replaces a document by `external_id`, appending to the WAL.
-    pub fn add(&self, doc: AddDoc) -> Result<(), FormatError> {
+    pub fn add(&self, mut doc: AddDoc) -> Result<(), FormatError> {
+        if !doc.group_ids.is_empty() && self.config.open_mode {
+            return Err(FormatError::InvalidInput(
+                "cannot add a grouped chunk to an open index; create it as restricted",
+            ));
+        }
+        // A chunk with no groups is public; groups are the only privacy input.
+        doc.is_public = doc.group_ids.is_empty();
         if let Some(ref v) = doc.vector {
             if v.len() != self.config.dimension {
                 return Err(FormatError::InvalidInput("vector dimension mismatch"));

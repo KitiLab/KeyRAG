@@ -67,8 +67,7 @@ fn main() {
     drop(index);
 
     let started = Instant::now();
-    let engine =
-        kr_engine::lifecycle::IndexHandle::open_read_only(&dir, true).expect("open read only");
+    let engine = kr_engine::lifecycle::IndexHandle::open_read_only(&dir).expect("open read only");
     let read_only = started.elapsed();
     drop(engine);
 
