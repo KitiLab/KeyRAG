@@ -3,15 +3,22 @@
 # run it interactively on a bench-ready machine.
 #
 # What it does:
-#   1. Refuses to run unless `scripts/hwcapture.py --check-bench-ready` passes.
+#   1. Waits for the hardware readiness check before every run
+#      (`scripts/hwcapture.py --check-bench-ready`), polling every 10 seconds
+#      up to `--max-wait-minutes` (default 5).
 #   2. Builds the release `keyrag` adapter.
 #   3. Runs the paired/interleaved matrix (hybrid, lexical, dense + G1b static)
 #      on scifact, nfcorpus, fiqa, plus synth-100000 only when its hash384
 #      embedding cache exists.
-#   4. Renders docs/PHASE1-GATE-RUN.md with scripts/gate-summary.py.
+#   4. Records progress in `bench/results/gate-state.json` (gitignored) so a
+#      crashed or stopped matrix resumes where it left off.
+#   5. Renders docs/PHASE1-GATE-RUN.md with scripts/gate-summary.py.
+#
+# Readiness is mandatory: there is no `--allow-not-ready`.
 #
 # `--dry-run` prints the planned commands, performs the availability checks,
-# and never invokes the hardware gate, the benchmark, or the summary writer.
+# shows entries that a matching state file would skip, and never invokes the
+# hardware gate, the benchmark, or the summary writer.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,14 +29,38 @@ WARMUP=1
 SEED=1234
 K=100
 OUT_DOC="docs/PHASE1-GATE-RUN.md"
+STATE_FILE="${KR_GATE_STATE:-bench/results/gate-state.json}"
+POLL_SECONDS="${KR_GATE_POLL_SECONDS:-10}"
+STATUS_SECONDS="${KR_GATE_STATUS_SECONDS:-60}"
+MAX_WAIT_MINUTES=5
 DRY_RUN=0
+FRESH=0
+PRINT_PLAN_JSON=0
+
+usage() {
+    sed -n '1,24p' "${BASH_SOURCE[0]}"
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
-        --out) OUT_DOC="${2:?--out needs a path}"; shift ;;
+        --fresh) FRESH=1 ;;
+        --resume) : ;;
+        --max-wait-minutes)
+            MAX_WAIT_MINUTES="${2:?--max-wait-minutes needs a value}"
+            shift
+            ;;
+        --out)
+            OUT_DOC="${2:?--out needs a path}"
+            shift
+            ;;
+        --print-plan-json) PRINT_PLAN_JSON=1 ;;
+        --allow-not-ready)
+            printf 'ERROR: readiness is mandatory; --allow-not-ready is not supported.\n' >&2
+            exit 1
+            ;;
         -h|--help)
-            sed -n '1,20p' "${BASH_SOURCE[0]}"
+            usage
             exit 0
             ;;
         *)
@@ -83,7 +114,7 @@ PY
 }
 
 run_bench() {
-    local system="$1" dataset="$2" config="$3"
+    local system="$1" dataset="$2" config="$3" readiness="$4"
     printf 'RUN  %s  %s  %s\n' "$system" "$dataset" "$config" >&2
     local output
     if ! output="$(
@@ -92,16 +123,22 @@ run_bench() {
             --passes "$PASSES" --warmup "$WARMUP" --seed "$SEED" --k "$K"
     )"; then
         printf 'ERROR: run failed: %s on %s\n' "$system" "$dataset" >&2
-        exit 1
+        return 1
     fi
     printf '%s\n' "$output"
     local run_dir
     run_dir="$(printf '%s\n' "$output" | sed -n 's/^run_dir=//p' | tail -n 1)"
     if [[ -z "$run_dir" ]]; then
         printf 'ERROR: no run_dir in the output of %s on %s\n' "$system" "$dataset" >&2
-        exit 1
+        return 1
     fi
-    RUN_DIRS+=("$run_dir")
+    python3 scripts/gate_state.py record \
+        --state "$STATE_FILE" \
+        --commit "$COMMIT" \
+        --matrix-hash "$MATRIX_HASH" \
+        --entry "$system|$dataset|$config" \
+        --run-dir "$run_dir" \
+        --readiness "$readiness" >/dev/null
 }
 
 # The pairstore: each entry is "system|dataset|config".
@@ -161,31 +198,95 @@ build_plan() {
 
 build_plan
 
-if (( DRY_RUN == 1 )); then
-    printf 'DRY RUN: %d runs planned (hardware gate and benchmark not invoked)\n' "${#PAIRS[@]}"
-    for entry in "${PAIRS[@]}"; do
-        IFS='|' read -r system dataset config <<< "$entry"
-        printf 'PYTHONPATH=bench/harness python3 -m kr_bench run --system %s --dataset %s --config %q --passes %s --warmup %s --seed %s --k %s\n' \
-            "$system" "$dataset" "$config" "$PASSES" "$WARMUP" "$SEED" "$K"
-    done
-    printf 'gate-summary: python3 scripts/gate-summary.py <run_dir>... --out %s\n' "$OUT_DOC"
+if (( PRINT_PLAN_JSON == 1 )); then
+    python3 - "${PAIRS[@]}" <<'PY'
+import json
+import sys
+
+print(json.dumps([entry.split("|", 2) for entry in sys.argv[1:]], indent=2))
+PY
     exit 0
 fi
 
-printf 'Checking bench readiness...\n'
-if ! python3 scripts/hwcapture.py --check-bench-ready; then
-    printf 'Refusing to run: the machine is not bench-ready.\n' >&2
-    exit 2
+COMMIT="$(git rev-parse HEAD)"
+MATRIX_HASH="$(python3 scripts/gate_state.py hash "${PAIRS[@]}")"
+
+if (( DRY_RUN == 1 )); then
+    PREPARE_OUT="$(python3 scripts/gate_state.py prepare \
+        --state "$STATE_FILE" \
+        --commit "$COMMIT" \
+        --matrix-hash "$MATRIX_HASH" \
+        --dry-run)"
+    printf 'STATE: %s (%s)\n' "$PREPARE_OUT" "$STATE_FILE"
+    planned=0
+    skipped=0
+    for entry in "${PAIRS[@]}"; do
+        if python3 scripts/gate_state.py is-done \
+            --state "$STATE_FILE" \
+            --commit "$COMMIT" \
+            --matrix-hash "$MATRIX_HASH" \
+            --entry "$entry"; then
+            printf 'SKIP %s (already complete)\n' "$entry"
+            skipped=$((skipped + 1))
+            continue
+        fi
+        IFS='|' read -r system dataset config <<< "$entry"
+        printf 'PYTHONPATH=bench/harness python3 -m kr_bench run --system %s --dataset %s --config %q --passes %s --warmup %s --seed %s --k %s\n' \
+            "$system" "$dataset" "$config" "$PASSES" "$WARMUP" "$SEED" "$K"
+        planned=$((planned + 1))
+    done
+    printf 'DRY RUN: %d planned, %d skipped (hardware gate and benchmark not invoked)\n' \
+        "$planned" "$skipped"
+    printf 'gate-summary: python3 scripts/gate-summary.py <run_dir>... --state %s --out %s\n' \
+        "$STATE_FILE" "$OUT_DOC"
+    exit 0
 fi
+
+FRESH_ARGS=()
+if (( FRESH == 1 )); then
+    FRESH_ARGS+=(--fresh)
+fi
+PREPARE_OUT="$(python3 scripts/gate_state.py prepare \
+    --state "$STATE_FILE" \
+    --commit "$COMMIT" \
+    --matrix-hash "$MATRIX_HASH" \
+    "${FRESH_ARGS[@]}")"
+printf 'STATE: %s (%s)\n' "$PREPARE_OUT" "$STATE_FILE"
 
 printf 'Building release keyrag adapter...\n'
 cargo build --release --locked -p keyrag
 
-RUN_DIRS=()
 for entry in "${PAIRS[@]}"; do
+    if python3 scripts/gate_state.py is-done \
+        --state "$STATE_FILE" \
+        --commit "$COMMIT" \
+        --matrix-hash "$MATRIX_HASH" \
+        --entry "$entry"; then
+        printf 'SKIP %s (already complete)\n' "$entry"
+        continue
+    fi
     IFS='|' read -r system dataset config <<< "$entry"
-    run_bench "$system" "$dataset" "$config"
+    if ! READY_JSON="$(python3 scripts/gate_state.py wait \
+        --hwcapture scripts/hwcapture.py \
+        --max-wait-minutes "$MAX_WAIT_MINUTES" \
+        --poll-seconds "$POLL_SECONDS" \
+        --status-seconds "$STATUS_SECONDS")"; then
+        printf 'ERROR: stopped before %s on %s; state kept at %s\n' "$system" "$dataset" "$STATE_FILE" >&2
+        printf '       rerun the same command to resume, or pass --fresh to start over.\n' >&2
+        exit 2
+    fi
+    run_bench "$system" "$dataset" "$config" "$READY_JSON"
 done
 
-python3 scripts/gate-summary.py "${RUN_DIRS[@]}" --out "$OUT_DOC"
+RUN_DIRS=()
+while IFS= read -r run_dir; do
+    [[ -n "$run_dir" ]] && RUN_DIRS+=("$run_dir")
+done < <(python3 scripts/gate_state.py run-dirs --state "$STATE_FILE")
+
+if (( ${#RUN_DIRS[@]} == 0 )); then
+    printf 'ERROR: no completed runs in %s\n' "$STATE_FILE" >&2
+    exit 1
+fi
+
+python3 scripts/gate-summary.py "${RUN_DIRS[@]}" --state "$STATE_FILE" --out "$OUT_DOC"
 printf 'wrote %s\n' "$OUT_DOC"

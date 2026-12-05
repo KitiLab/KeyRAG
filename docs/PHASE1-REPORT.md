@@ -140,3 +140,31 @@ in priority order:
 1. **D-001 (Encoder):** Do not rely on `StaticEmbedder` for quality; evaluate a small distilled transformer encoder (`2`–`4` layers, int8 quantized via `kr-models`) or learned sparse codes to capture semantic signal within `< 5 ms`.
 2. **Lexical MaxScore / Block-Max WAND:** Tighten skipping and SIMD posting-block scoring on high-DF terms (`fiqa` `3.09 ms` -> target `< 1.0 ms`) and optionally run lexical + dense in parallel on 2 threads when `N > 20k`.
 3. **Late-Interaction Reranker:** Add `MaxSim` over int8 token vectors (`KR-M05`) on top-`100` hybrid candidates.
+
+## 8. Owner-Run Gate
+
+The gate matrix is run by the owner, interactively, with:
+
+```bash
+scripts/gate-run.sh
+```
+
+- Before every run it polls `scripts/hwcapture.py --check-bench-ready` every
+  `10 s` and waits up to `--max-wait-minutes` (default `5`). It prints one
+  status line per minute (package temperature, load average, elapsed). A
+  timeout stops the matrix with exit code `2`; readiness is mandatory and
+  there is no `--allow-not-ready`.
+- Progress is written to `bench/results/gate-state.json` (gitignored). The
+  state is keyed by the `git` commit and a hash of the resolved matrix, and
+  records every completed `(system, dataset, config)` entry with its run
+  directory plus the readiness values (`pkg_temp_c`, `load_avg1`,
+  `waited_seconds`).
+- A rerun with the same commit and matrix skips completed entries; `--fresh`
+  discards the state and starts over, and `--resume` is the default (accepted
+  for clarity).
+- `--dry-run` performs the availability checks and shows which entries a
+  matching state file would skip, without invoking the hardware check or the
+  benchmark.
+- `scripts/gate-summary.py --state bench/results/gate-state.json` adds the
+  total readiness wait and the highest package temperature to
+  `docs/PHASE1-GATE-RUN.md`.

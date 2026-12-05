@@ -87,11 +87,45 @@ def _readiness(results: list[dict[str, Any]]) -> str:
     return label
 
 
+def load_gate_state(path: Path) -> dict[str, Any] | None:
+    """Loads a kr-gate-state/1 document, or None when it is absent/invalid."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != "kr-gate-state/1":
+        return None
+    return data
+
+
+def state_readiness(state: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    """Returns (total wait seconds, highest package temperature)."""
+    if state is None:
+        return None, None
+    total = 0.0
+    hottest: float | None = None
+    seen = False
+    for item in state.get("completed") or []:
+        readiness = item.get("readiness") if isinstance(item, dict) else None
+        if not isinstance(readiness, dict):
+            continue
+        seen = True
+        waited = readiness.get("waited_seconds")
+        if isinstance(waited, (int, float)):
+            total += float(waited)
+        temp = readiness.get("pkg_temp_c")
+        if isinstance(temp, (int, float)):
+            hottest = float(temp) if hottest is None else max(hottest, float(temp))
+    return (round(total, 3), hottest) if seen else (None, None)
+
+
 def render_report(
     results: list[dict[str, Any]],
     *,
     date: str | None = None,
     command: str = GENERIC_COMMAND,
+    waited_seconds: float | None = None,
+    max_temp_c: float | None = None,
 ) -> str:
     """Renders the Markdown gate report for a set of valid result documents."""
     if not results:
@@ -104,6 +138,12 @@ def render_report(
         f"- **Readiness:** {_readiness(results)}",
         f"- **Command:** `{command}`",
         f"- **Runs:** `{len(results)}`",
+    ]
+    if waited_seconds is not None:
+        lines.append(f"- **Readiness wait:** `{waited_seconds:.1f} s` total")
+    if max_temp_c is not None:
+        lines.append(f"- **Highest package temperature:** `{max_temp_c:.2f} C`")
+    lines += [
         "",
         "## Per-dataset results",
         "",
@@ -195,11 +235,23 @@ def main(argv: list[str] | None = None) -> int:
         help="Output Markdown path (default: docs/PHASE1-GATE-RUN.md).",
     )
     parser.add_argument("--date", default=None, help="Override the header date (UTC).")
+    parser.add_argument(
+        "--state",
+        type=Path,
+        default=Path("bench/results/gate-state.json"),
+        help="Gate state file for wait/temperature totals.",
+    )
     args = parser.parse_args(argv)
 
     try:
         results = [load_result(path) for path in args.result_dirs]
-        report = render_report(results, date=args.date)
+        waited, hottest = state_readiness(load_gate_state(args.state))
+        report = render_report(
+            results,
+            date=args.date,
+            waited_seconds=waited,
+            max_temp_c=hottest,
+        )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

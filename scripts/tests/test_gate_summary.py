@@ -186,6 +186,36 @@ class TestGateSummary(unittest.TestCase):
         report = gate_summary.render_report([result], date="2026-12-04")
         self.assertIn("**Readiness:** READY", report)
 
+    def test_header_reports_wait_and_temperature(self) -> None:
+        result = make_result(
+            run_id="r",
+            dataset="scifact",
+            system="hybrid-rrf",
+            ndcg=0.7,
+            recall=0.9,
+            p50_ns=1,
+            p99_ns=2,
+            index_bytes=3,
+        )
+        state = {
+            "schema": "kr-gate-state/1",
+            "completed": [
+                {"readiness": {"waited_seconds": 12.5, "pkg_temp_c": 57.5}},
+                {"readiness": {"waited_seconds": 2.5, "pkg_temp_c": 59.0}},
+            ],
+        }
+        total, hottest = gate_summary.state_readiness(state)
+        self.assertEqual(total, 15.0)
+        self.assertEqual(hottest, 59.0)
+        report = gate_summary.render_report(
+            [result],
+            date="2026-12-04",
+            waited_seconds=total,
+            max_temp_c=hottest,
+        )
+        self.assertIn("**Readiness wait:** `15.0 s` total", report)
+        self.assertIn("**Highest package temperature:** `59.00 C`", report)
+
     def test_main_writes_the_document(self) -> None:
         with tempfile.TemporaryDirectory(prefix="kr-gate-summary-") as tmp:
             run_dir = Path(tmp) / "run"
