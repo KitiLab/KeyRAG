@@ -233,6 +233,27 @@ class TestCheckPolicy(unittest.TestCase):
         res = self._run_policy(repo)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_r7_job_level_empty_permissions_passes(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / ".github" / "workflows" / "ci.yml").write_text(
+            "name: CI\npermissions:\n  contents: read\njobs:\n  test:\n    permissions: {}\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - uses: actions/checkout@{DUMMY_SHA} # v7.0.1\n",
+            encoding="utf-8",
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_r7_top_level_empty_permissions_fails(self) -> None:
+        repo = self._make_clean_repo()
+        (repo / ".github" / "workflows" / "ci.yml").write_text(
+            "name: CI\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - uses: actions/checkout@{DUMMY_SHA} # v7.0.1\n",
+            encoding="utf-8",
+        )
+        res = self._run_policy(repo)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("FAIL  R7", res.stdout)
+
     def test_r7_banned_patterns_fail(self) -> None:
         for pat in ("pull_request_target:", "workflow_run:", "runs-on: self-hosted", "token: ${{ secrets.MY_KEY }}"):
             with self.subTest(pat=pat):
