@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kr_engine::lifecycle::IndexHandle;
+use kr_engine::lifecycle::{verify_dir, IndexHandle};
 use kr_engine::{QueryError, QueryHit, QueryScratch, QuerySpec, SearchMode};
 use kr_ingest::json::JsonValue;
 
@@ -49,7 +49,7 @@ pub fn parse_k(raw: Option<&str>) -> Result<usize, CliError> {
 fn query_error(e: QueryError) -> CliError {
     match e {
         QueryError::MissingPrincipal => {
-            CliError::Usage("this index needs a --principal to query".to_string())
+            CliError::Usage("this index is restricted; pass --principal to query it".to_string())
         }
         QueryError::InvalidK => CliError::Usage("k must be between 1 and 100".to_string()),
         QueryError::BufferTooSmall { .. } => {
@@ -75,7 +75,13 @@ pub fn cmd_query(args: &Args) -> Result<u8, CliError> {
     let k = parse_k(args.value("k"))?;
     let mode = parse_mode(args.value("mode"))?;
     crate::require_index_dir(&dir)?;
-    let principal = crate::parse_groups(args.value("principal"))?;
+    // A present --principal always filters; an empty one sees only public
+    // chunks. An absent --principal asks for unrestricted access.
+    let principal = if args.has("principal") {
+        Some(crate::parse_groups(args.value("principal"))?)
+    } else {
+        None
+    };
     let query_vector = match args.value("vector-file") {
         Some(p) => Some(read_vector_file(Path::new(p))?),
         None => None,
@@ -85,19 +91,17 @@ pub fn cmd_query(args: &Args) -> Result<u8, CliError> {
             "a dense query needs a --vector-file".to_string(),
         ));
     }
+    if args.has("verify") {
+        verify_dir(&dir)?;
+    }
 
-    let open_mode = principal.is_empty();
-    let engine = IndexHandle::open_read_only(&dir, open_mode)?;
+    let engine = IndexHandle::open_read_only(&dir)?;
     let mut scratch = QueryScratch::for_engine(&engine);
     let mut hits: Vec<QueryHit> = (0..k).map(|_| QueryHit::default()).collect();
     let spec = QuerySpec {
         text: &text,
         query_vector: query_vector.as_deref(),
-        principal: if principal.is_empty() {
-            None
-        } else {
-            Some(principal.as_slice())
-        },
+        principal: principal.as_deref(),
         k,
         mode,
         ..Default::default()
@@ -157,7 +161,7 @@ pub fn cmd_trace(args: &Args) -> Result<u8, CliError> {
         None => None,
     };
 
-    let engine = IndexHandle::open_read_only(&dir, true)?;
+    let engine = IndexHandle::open_read_only(&dir)?;
     let mut scratch = QueryScratch::for_engine(&engine);
     let mut hits: Vec<QueryHit> = (0..k).map(|_| QueryHit::default()).collect();
     let spec = QuerySpec {

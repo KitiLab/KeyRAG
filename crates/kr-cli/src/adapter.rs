@@ -690,7 +690,7 @@ fn handle(
                 DenseKind::Hnsw => cfg.hnsw_ef,
                 DenseKind::Exact => 0,
             };
-            let engine = IndexHandle::open_read_only(&index_dir, true)?.with_hnsw_ef(ef);
+            let engine = IndexHandle::open_read_only(&index_dir)?.with_hnsw_ef(ef);
             let mut scratch = QueryScratch::for_engine(&engine);
 
             let need_vectors =

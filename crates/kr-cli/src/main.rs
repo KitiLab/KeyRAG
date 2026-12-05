@@ -110,11 +110,33 @@ struct CorpusDoc {
     title: Option<String>,
     text: String,
     embedding: Option<Vec<f32>>,
+    /// Per-record groups, when the record carries a `groups` array.
+    groups: Option<Vec<u64>>,
+}
+
+/// Collects the process arguments as UTF-8 strings.
+///
+/// `std::env::args()` panics on a non-UTF-8 argument; the CLI must report a
+/// data error instead.
+fn collect_args() -> Result<Vec<String>, CliError> {
+    let mut argv = Vec::new();
+    for (index, arg) in std::env::args_os().skip(1).enumerate() {
+        match arg.into_string() {
+            Ok(text) => argv.push(text),
+            Err(raw) => {
+                return Err(CliError::Data(format!(
+                    "argument {} is not valid UTF-8: {:?}",
+                    index + 1,
+                    raw
+                )))
+            }
+        }
+    }
+    Ok(argv)
 }
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    match run(&argv) {
+    match collect_args().and_then(|argv| run(&argv)) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("keyrag: {e}");
@@ -160,15 +182,17 @@ USAGE:
 
 COMMANDS:
     index <corpus.jsonl> --out DIR [--vectors CACHE_DIR] [--static-model FILE.krm]
-                       [--groups IDS] [--dim N]
+                       [--groups IDS] [--restricted] [--dim N]
         Build an index from a JSONL corpus. Each record needs an 'id' and may
-        carry 'title', 'text' and 'embedding'.
+        carry 'title', 'text', 'embedding' and 'groups'.
 
     query <text> --index DIR [--vector-file FILE] [--k N] [--principal IDS]
-                   [--mode hybrid|lexical|dense] [--json]
-        Run a query and print the ranked hits.
+                   [--mode hybrid|lexical|dense] [--verify] [--json]
+        Run a query and print the ranked hits. --verify checks every section
+        CRC before querying.
 
     add --index DIR --id ID [--title TITLE] --text TEXT [--vector-file FILE]
+        [--groups IDS]
         Add one document and commit it.
 
     delete --index DIR --id ID
@@ -237,11 +261,35 @@ fn corpus_doc(value: &JsonValue) -> Result<CorpusDoc, CliError> {
             ))
         }
     };
+    let groups = match value.get("groups") {
+        None => None,
+        Some(JsonValue::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let raw = item.as_f64().ok_or_else(|| {
+                    CliError::Data("corpus 'groups' must hold only integer group ids".to_string())
+                })?;
+                if raw < 0.0 || raw.fract() != 0.0 || raw > u64::MAX as f64 {
+                    return Err(CliError::Data(
+                        "corpus 'groups' must hold only non-negative integer group ids".to_string(),
+                    ));
+                }
+                out.push(raw as u64);
+            }
+            Some(out)
+        }
+        Some(_) => {
+            return Err(CliError::Data(
+                "corpus 'groups' must be an array of integers".to_string(),
+            ))
+        }
+    };
     Ok(CorpusDoc {
         id,
         title,
         text,
         embedding,
+        groups,
     })
 }
 
@@ -305,7 +353,7 @@ pub fn require_index_dir(dir: &Path) -> Result<(), CliError> {
 }
 
 /// Opens an index for writing.
-fn open_for_write(dir: &Path, dimension: usize) -> Result<IndexHandle, CliError> {
+fn open_for_write(dir: &Path, dimension: usize, restricted: bool) -> Result<IndexHandle, CliError> {
     if !dir.exists() {
         return Err(CliError::Runtime(format!(
             "index directory {} does not exist",
@@ -314,7 +362,8 @@ fn open_for_write(dir: &Path, dimension: usize) -> Result<IndexHandle, CliError>
     }
     let config = LifecycleConfig {
         dimension,
-        open_mode: true,
+        open_mode: !restricted,
+        restricted,
         ..Default::default()
     };
     Ok(IndexHandle::open_or_create(dir, config)?)
@@ -326,9 +375,14 @@ fn cmd_index(args: &Args) -> Result<u8, CliError> {
         .positional(0)
         .ok_or_else(|| CliError::Usage("index requires a corpus JSONL path".to_string()))?;
     let out = PathBuf::from(args.require("out").map_err(CliError::Usage)?);
-    let groups = parse_groups(args.value("groups"))?;
+    let cli_groups = parse_groups(args.value("groups"))?;
     let docs = load_corpus(Path::new(corpus_path))?;
     let source = VectorSource::resolve(args.value("vectors"), args.value("static-model"))?;
+    let any_groups = !cli_groups.is_empty()
+        || docs
+            .iter()
+            .any(|d| d.groups.as_ref().is_some_and(|g| !g.is_empty()));
+    let restricted = args.has("restricted") || any_groups;
 
     let explicit_dim = match args.value("dim") {
         Some(raw) => Some(
@@ -349,7 +403,7 @@ fn cmd_index(args: &Args) -> Result<u8, CliError> {
     let mut buffer: Vec<f32> = Vec::new();
     std::fs::create_dir_all(&out)
         .map_err(|e| CliError::Runtime(format!("cannot create {}: {e}", out.display())))?;
-    let index = open_for_write(&out, dimension)?;
+    let index = open_for_write(&out, dimension, restricted)?;
     let mut added = 0usize;
     for doc in &docs {
         let inline = doc.embedding.as_deref();
@@ -363,14 +417,16 @@ fn cmd_index(args: &Args) -> Result<u8, CliError> {
                 )));
             }
         }
+        let groups = doc.groups.clone().unwrap_or_else(|| cli_groups.clone());
+        let is_public = groups.is_empty();
         index
             .add(AddDoc {
                 external_id: doc.id.clone(),
                 title: doc.title.clone(),
                 text: doc.text.clone(),
                 vector,
-                group_ids: groups.clone(),
-                is_public: true,
+                group_ids: groups,
+                is_public,
                 columns: Vec::new(),
             })
             .map_err(|e| CliError::Data(format!("cannot add '{}': {e}", doc.id)))?;
@@ -379,10 +435,11 @@ fn cmd_index(args: &Args) -> Result<u8, CliError> {
     index.flush()?;
     let stats = index.stats()?;
     println!(
-        "indexed {added} documents into {} (generation {}, {} live)",
+        "indexed {added} documents into {} (generation {}, {} live, {})",
         out.display(),
         stats.generation,
-        stats.num_live
+        stats.num_live,
+        if restricted { "restricted" } else { "open" }
     );
     Ok(0)
 }
@@ -393,19 +450,21 @@ fn cmd_add(args: &Args) -> Result<u8, CliError> {
     let id = args.require("id").map_err(CliError::Usage)?.to_string();
     let text = args.require("text").map_err(CliError::Usage)?.to_string();
     let title = args.value("title").map(|t| t.to_string());
+    let groups = parse_groups(args.value("groups"))?;
+    let is_public = groups.is_empty();
     let vector = match args.value("vector-file") {
         Some(p) => Some(vectors::read_vector_file(Path::new(p))?),
         None => None,
     };
-    let index = open_for_write(&dir, 384)?;
+    let index = open_for_write(&dir, 384, false)?;
     index
         .add(AddDoc {
             external_id: id.clone(),
             title,
             text,
             vector,
-            group_ids: parse_groups(args.value("groups"))?,
-            is_public: true,
+            group_ids: groups,
+            is_public,
             columns: Vec::new(),
         })
         .map_err(|e| CliError::Data(format!("cannot add '{id}': {e}")))?;
@@ -418,7 +477,7 @@ fn cmd_add(args: &Args) -> Result<u8, CliError> {
 fn cmd_delete(args: &Args) -> Result<u8, CliError> {
     let dir = PathBuf::from(args.require("index").map_err(CliError::Usage)?);
     let id = args.require("id").map_err(CliError::Usage)?.to_string();
-    let index = open_for_write(&dir, 384)?;
+    let index = open_for_write(&dir, 384, false)?;
     index
         .delete(&id)
         .map_err(|e| CliError::Data(format!("cannot delete '{id}': {e}")))?;
@@ -430,7 +489,7 @@ fn cmd_delete(args: &Args) -> Result<u8, CliError> {
 /// Rebuilds the in-memory snapshot of an index.
 fn cmd_refresh(args: &Args) -> Result<u8, CliError> {
     let dir = PathBuf::from(args.require("index").map_err(CliError::Usage)?);
-    let index = open_for_write(&dir, 384)?;
+    let index = open_for_write(&dir, 384, false)?;
     index.refresh()?;
     println!("refreshed {}", dir.display());
     Ok(0)
@@ -439,7 +498,7 @@ fn cmd_refresh(args: &Args) -> Result<u8, CliError> {
 /// Commits the write buffer of an index.
 fn cmd_flush(args: &Args) -> Result<u8, CliError> {
     let dir = PathBuf::from(args.require("index").map_err(CliError::Usage)?);
-    let index = open_for_write(&dir, 384)?;
+    let index = open_for_write(&dir, 384, false)?;
     index.flush()?;
     let stats = index.stats()?;
     println!(

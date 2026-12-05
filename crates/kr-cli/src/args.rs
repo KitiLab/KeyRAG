@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 /// Options that never take a value.
-const BOOL_FLAGS: &[&str] = &["json", "help", "version"];
+const BOOL_FLAGS: &[&str] = &["json", "help", "version", "restricted", "verify"];
 
 /// A parsed command line.
 #[derive(Debug, Default)]
