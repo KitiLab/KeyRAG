@@ -93,6 +93,7 @@ fn error_string_covers_every_status() {
         (5, "not found"),
         (6, "buffer too small"),
         (7, "index is locked"),
+        (8, "principal required"),
         (255, "internal error"),
     ] {
         // SAFETY: the function only reads an integer and returns a static string.
@@ -135,6 +136,8 @@ fn null_pointers_are_rejected() {
                 std::ptr::null(),
                 std::ptr::null(),
                 std::ptr::null(),
+                0,
+                std::ptr::null(),
                 0
             ),
             KrStatus::Null
@@ -153,6 +156,8 @@ fn null_pointers_are_rejected() {
                 std::ptr::null(),
                 0,
                 10,
+                0,
+                std::ptr::null(),
                 0,
                 std::ptr::null_mut(),
                 0,
@@ -207,7 +212,9 @@ fn index_round_trip_through_the_abi() {
                 title.as_ptr(),
                 body.as_ptr(),
                 vector.as_ptr(),
-                vector.len() as u32
+                vector.len() as u32,
+                std::ptr::null(),
+                0
             ),
             KrStatus::Ok
         );
@@ -221,7 +228,9 @@ fn index_round_trip_through_the_abi() {
                 std::ptr::null(),
                 other_body.as_ptr(),
                 other_vector.as_ptr(),
-                other_vector.len() as u32
+                other_vector.len() as u32,
+                std::ptr::null(),
+                0
             ),
             KrStatus::Ok
         );
@@ -249,6 +258,8 @@ fn index_round_trip_through_the_abi() {
                 vector.as_ptr(),
                 vector.len() as u32,
                 5,
+                0,
+                std::ptr::null(),
                 0,
                 hits.as_mut_ptr(),
                 hits.len() as u32,
@@ -297,7 +308,9 @@ fn query_reports_the_required_size_when_the_buffer_is_small() {
                     std::ptr::null(),
                     body.as_ptr(),
                     vector.as_ptr(),
-                    vector.len() as u32
+                    vector.len() as u32,
+                    std::ptr::null(),
+                    0
                 ),
                 KrStatus::Ok
             );
@@ -321,6 +334,8 @@ fn query_reports_the_required_size_when_the_buffer_is_small() {
                 0,
                 10,
                 0,
+                std::ptr::null(),
+                0,
                 hits.as_mut_ptr(),
                 1,
                 &mut len
@@ -337,6 +352,8 @@ fn query_reports_the_required_size_when_the_buffer_is_small() {
                 std::ptr::null(),
                 0,
                 10,
+                0,
+                std::ptr::null(),
                 0,
                 std::ptr::null_mut(),
                 0,
@@ -374,7 +391,9 @@ fn optional_ranks_use_the_documented_sentinel() {
                 std::ptr::null(),
                 body.as_ptr(),
                 vector.as_ptr(),
-                vector.len() as u32
+                vector.len() as u32,
+                std::ptr::null(),
+                0
             ),
             KrStatus::Ok
         );
@@ -399,6 +418,8 @@ fn optional_ranks_use_the_documented_sentinel() {
                 0,
                 10,
                 1,
+                std::ptr::null(),
+                0,
                 hits.as_mut_ptr(),
                 hits.len() as u32,
                 &mut len
@@ -419,6 +440,8 @@ fn optional_ranks_use_the_documented_sentinel() {
                 vector.len() as u32,
                 10,
                 2,
+                std::ptr::null(),
+                0,
                 hits.as_mut_ptr(),
                 hits.len() as u32,
                 &mut len
@@ -465,6 +488,8 @@ fn invalid_arguments_are_rejected() {
                 0,
                 0,
                 0,
+                std::ptr::null(),
+                0,
                 hits.as_mut_ptr(),
                 1,
                 &mut len
@@ -478,6 +503,8 @@ fn invalid_arguments_are_rejected() {
                 std::ptr::null(),
                 0,
                 101,
+                0,
+                std::ptr::null(),
                 0,
                 hits.as_mut_ptr(),
                 1,
@@ -494,6 +521,8 @@ fn invalid_arguments_are_rejected() {
                 0,
                 10,
                 7,
+                std::ptr::null(),
+                0,
                 hits.as_mut_ptr(),
                 1,
                 &mut len
@@ -508,6 +537,8 @@ fn invalid_arguments_are_rejected() {
                 std::ptr::null(),
                 4,
                 10,
+                0,
+                std::ptr::null(),
                 0,
                 hits.as_mut_ptr(),
                 1,
@@ -525,6 +556,8 @@ fn invalid_arguments_are_rejected() {
                 vector.as_ptr(),
                 0,
                 10,
+                0,
+                std::ptr::null(),
                 0,
                 hits.as_mut_ptr(),
                 1,
@@ -561,7 +594,9 @@ fn refresh_republishes_the_snapshot() {
                 std::ptr::null(),
                 body.as_ptr(),
                 vector.as_ptr(),
-                vector.len() as u32
+                vector.len() as u32,
+                std::ptr::null(),
+                0
             ),
             KrStatus::Ok
         );
@@ -583,6 +618,8 @@ fn refresh_republishes_the_snapshot() {
                 std::ptr::null(),
                 0,
                 10,
+                0,
+                std::ptr::null(),
                 0,
                 hits.as_mut_ptr(),
                 hits.len() as u32,
@@ -623,7 +660,9 @@ fn trace_dump_reports_the_required_size_and_the_payload() {
                 std::ptr::null(),
                 body.as_ptr(),
                 vector.as_ptr(),
-                vector.len() as u32
+                vector.len() as u32,
+                std::ptr::null(),
+                0
             ),
             KrStatus::Ok
         );
@@ -645,6 +684,8 @@ fn trace_dump_reports_the_required_size_and_the_payload() {
                 std::ptr::null(),
                 0,
                 10,
+                0,
+                std::ptr::null(),
                 0,
                 hits.as_mut_ptr(),
                 hits.len() as u32,
@@ -710,7 +751,9 @@ fn concurrent_queries_share_one_handle() {
                     std::ptr::null(),
                     body.as_ptr(),
                     vector.as_ptr(),
-                    vector.len() as u32
+                    vector.len() as u32,
+                    std::ptr::null(),
+                    0
                 ),
                 KrStatus::Ok
             );
@@ -743,6 +786,8 @@ fn concurrent_queries_share_one_handle() {
                             std::ptr::null(),
                             0,
                             10,
+                            0,
+                            std::ptr::null(),
                             0,
                             hits.as_mut_ptr(),
                             hits.len() as u32,

@@ -45,7 +45,7 @@ use kr_ingest::json::{to_json_string, JsonValue};
 /// Major ABI version. Bumped on an incompatible change.
 pub const KR_ABI_VERSION_MAJOR: u32 = 0;
 /// Minor ABI version. Bumped when functions are added.
-pub const KR_ABI_VERSION_MINOR: u32 = 2;
+pub const KR_ABI_VERSION_MINOR: u32 = 3;
 /// Patch ABI version. Bumped for backwards-compatible fixes.
 pub const KR_ABI_VERSION_PATCH: u32 = 0;
 
@@ -83,6 +83,8 @@ pub enum KrStatus {
     BufferTooSmall = 6,
     /// The index directory is locked by another writer.
     Locked = 7,
+    /// The index is restricted and the query carried no principal.
+    PrincipalRequired = 8,
     /// An internal error occurred, including a caught panic.
     Internal = 255,
 }
@@ -194,6 +196,28 @@ unsafe fn vector_to_owned(
     Ok(Some(values.to_vec()))
 }
 
+/// Copies an optional array of group or principal ids.
+///
+/// A null pointer with a zero count means "absent" (`None`); a non-null
+/// pointer with a zero count means the empty principal (`Some([])`), which
+/// sees only public chunks.
+///
+/// # Safety
+///
+/// `ids` must be null or point to `len` readable `u32` values.
+unsafe fn ids_to_owned(ids: *const u32, len: u32) -> Result<Option<Vec<u64>>, KrStatus> {
+    if ids.is_null() {
+        return if len == 0 {
+            Ok(None)
+        } else {
+            Err(KrStatus::Null)
+        };
+    }
+    // SAFETY: the caller guarantees `ids` points to `len` readable u32 values.
+    let values = unsafe { slice::from_raw_parts(ids, len as usize) };
+    Ok(Some(values.iter().map(|&id| u64::from(id)).collect()))
+}
+
 /// Renders an external id into the fixed-size buffer of a `KrHit`.
 ///
 /// Ids longer than the buffer are truncated at a character boundary so the
@@ -265,6 +289,7 @@ fn error_text(status: i32) -> &'static CStr {
         5 => c"not found",
         6 => c"buffer too small",
         7 => c"index is locked",
+        8 => c"principal required",
         255 => c"internal error",
         _ => c"unknown error",
     }
@@ -272,8 +297,10 @@ fn error_text(status: i32) -> &'static CStr {
 
 /// Opens or creates an index directory.
 ///
-/// `open_mode` is zero for a restricted (permission-checked) open and non-zero
-/// for an open index that skips permission checks.
+/// `access_mode` is zero for a restricted index (a principal is required on
+/// every query) and non-zero for an open index. The mode of an existing index
+/// is read from its manifest; the argument only chooses the mode of a newly
+/// created index.
 ///
 /// # Safety
 ///
@@ -283,7 +310,7 @@ fn error_text(status: i32) -> &'static CStr {
 pub unsafe extern "C" fn kr_open(
     dir: *const c_char,
     dimension: u32,
-    open_mode: i32,
+    access_mode: i32,
     out_handle: *mut *mut KrIndex,
 ) -> KrStatus {
     guard(|| {
@@ -295,13 +322,15 @@ pub unsafe extern "C" fn kr_open(
             Ok(s) => s,
             Err(e) => return e,
         };
+        let restricted = access_mode == 0;
         let cfg = LifecycleConfig {
             dimension: if dimension == 0 {
                 384
             } else {
                 dimension as usize
             },
-            open_mode: open_mode != 0,
+            open_mode: !restricted,
+            restricted,
             ..Default::default()
         };
         match IndexHandle::open_or_create(Path::new(&dir_str), cfg) {
@@ -341,11 +370,15 @@ pub unsafe extern "C" fn kr_close(handle: *mut KrIndex) -> KrStatus {
 
 /// Adds a document to the index.
 ///
+/// `groups` is null or an array of `group_count` group ids. A document with no
+/// groups is public. Grouped documents require a restricted index.
+///
 /// # Safety
 ///
 /// The `handle` must be a live handle. `external_id` and `text` must be valid
 /// NUL-terminated C strings, `title` must be null or a valid NUL-terminated C
-/// string, and `vector` must be null or point to `vector_len` readable `f32`
+/// string, `vector` must be null or point to `vector_len` readable `f32`
+/// values, and `groups` must be null or point to `group_count` readable `u32`
 /// values.
 #[no_mangle]
 pub unsafe extern "C" fn kr_add(
@@ -355,6 +388,8 @@ pub unsafe extern "C" fn kr_add(
     text: *const c_char,
     vector: *const f32,
     vector_len: u32,
+    groups: *const u32,
+    group_count: u32,
 ) -> KrStatus {
     guard(|| {
         if handle.is_null() {
@@ -386,13 +421,19 @@ pub unsafe extern "C" fn kr_add(
             Ok(v) => v,
             Err(e) => return e,
         };
+        // SAFETY: the caller guarantees `groups` is valid for this call.
+        let group_ids = match unsafe { ids_to_owned(groups, group_count) } {
+            Ok(v) => v.unwrap_or_default(),
+            Err(e) => return e,
+        };
+        let is_public = group_ids.is_empty();
         let doc = AddDoc {
             external_id: eid,
             title: title_opt,
             text: body,
             vector: vec_opt,
-            group_ids: Vec::new(),
-            is_public: true,
+            group_ids,
+            is_public,
             columns: Vec::new(),
         };
         match idx.inner.add(doc) {
@@ -471,17 +512,21 @@ pub unsafe extern "C" fn kr_flush(handle: *mut KrIndex) -> KrStatus {
 
 /// Runs a query.
 ///
-/// `mode` is 0 for hybrid, 1 for lexical and 2 for dense. The hits are written
-/// into the caller-owned `out_hits` buffer; when `out_cap` is too small the
-/// required number of hits is written to `out_len` and
-/// `KrStatus::BufferTooSmall` is returned.
+/// `mode` is 0 for hybrid, 1 for lexical and 2 for dense. `principal` is null
+/// or an array of `principal_count` group ids; a null pointer means "no
+/// principal". A non-null pointer with a zero count is the empty principal,
+/// which sees only public chunks. On a restricted index a principal is
+/// required. The hits are written into the caller-owned `out_hits` buffer;
+/// when `out_cap` is too small the required number of hits is written to
+/// `out_len` and `KrStatus::BufferTooSmall` is returned.
 ///
 /// # Safety
 ///
 /// The `handle` must be a live handle. `text` must be null or a valid
 /// NUL-terminated C string, `vector` must be null or point to `vector_len`
-/// readable `f32` values, `out_len` must be writable, and `out_hits` must be
-/// null or writable for `out_cap` `KrHit` values.
+/// readable `f32` values, `principal` must be null or point to
+/// `principal_count` readable `u32` values, `out_len` must be writable, and
+/// `out_hits` must be null or writable for `out_cap` `KrHit` values.
 #[no_mangle]
 pub unsafe extern "C" fn kr_query(
     handle: *const KrIndex,
@@ -490,6 +535,8 @@ pub unsafe extern "C" fn kr_query(
     vector_len: u32,
     k: u32,
     mode: u32,
+    principal: *const u32,
+    principal_count: u32,
     out_hits: *mut KrHit,
     out_cap: u32,
     out_len: *mut u32,
@@ -520,6 +567,11 @@ pub unsafe extern "C" fn kr_query(
             Ok(v) => v,
             Err(e) => return e,
         };
+        // SAFETY: the caller guarantees `principal` is valid for this call.
+        let principal_ids = match unsafe { ids_to_owned(principal, principal_count) } {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
         let smode = match mode {
             0 => SearchMode::Hybrid,
             1 => SearchMode::Lexical,
@@ -538,7 +590,7 @@ pub unsafe extern "C" fn kr_query(
         let spec = QuerySpec {
             text: &qtext,
             query_vector: qvec.as_deref(),
-            principal: None,
+            principal: principal_ids.as_deref(),
             k: k as usize,
             mode: smode,
             ..Default::default()
@@ -552,6 +604,7 @@ pub unsafe extern "C" fn kr_query(
                 }
                 return KrStatus::BufferTooSmall;
             }
+            Err(QueryError::MissingPrincipal) => return KrStatus::PrincipalRequired,
             Err(_) => return KrStatus::InvalidArg,
         };
 

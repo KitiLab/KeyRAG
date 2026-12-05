@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define KR_ABI_VERSION_MAJOR 0
-#define KR_ABI_VERSION_MINOR 2
+#define KR_ABI_VERSION_MINOR 3
 #define KR_ABI_VERSION_PATCH 0
 
 /* Sentinel stored in an optional rank field when the retriever that would
@@ -26,6 +26,7 @@ typedef enum KrStatus {
     KR_ERR_NOT_FOUND = 5,
     KR_ERR_BUFFER_TOO_SMALL = 6,
     KR_ERR_LOCKED = 7,
+    KR_ERR_PRINCIPAL_REQUIRED = 8,
     KR_ERR_INTERNAL = 255
 } KrStatus;
 
@@ -46,22 +47,30 @@ typedef struct KrStats {
     uint32_t buffer_len;
 } KrStats;
 
-/* Opens or creates an index directory. A non-zero open mode skips the
-   permission checks. On success the handle is written to out_handle. */
-KrStatus kr_open(const char *dir, uint32_t dimension, int32_t open_mode, KrIndex **out_handle);
+/* Opens or creates an index directory. An access mode of 0 makes a newly
+   created index restricted (every query needs a principal); non-zero makes it
+   open. An existing index keeps the access mode stored in its manifest. On
+   success the handle is written to out_handle. */
+KrStatus kr_open(const char *dir, uint32_t dimension, int32_t access_mode, KrIndex **out_handle);
 
-/* Releases an index handle. The handle must not be used afterwards. */
+/* Releases an index handle. The handle must not be used afterwards.
+   Closing the same handle twice is undefined behaviour (it is a double free);
+   callers must set their pointer to NULL after the first close. */
 KrStatus kr_close(KrIndex *handle);
 
 /* Adds a document. A null title means "no title". A null vector with a zero
-   vector_len means "no embedding". */
+   vector_len means "no embedding". groups is null or an array of group_count
+   group ids; a document with no groups is public, and a grouped document is
+   rejected on an open index. */
 KrStatus kr_add(
     KrIndex *handle,
     const char *external_id,
     const char *title,
     const char *text,
     const float *vector,
-    uint32_t vector_len
+    uint32_t vector_len,
+    const uint32_t *groups,
+    uint32_t group_count
 );
 
 /* Deletes a document by external id. */
@@ -75,9 +84,13 @@ KrStatus kr_refresh(KrIndex *handle);
 KrStatus kr_flush(KrIndex *handle);
 
 /* Runs a query. The mode is 0 for hybrid, 1 for lexical and 2 for dense.
-   The hits are written into the caller-owned out_hits buffer. When out_cap is
-   too small, the required number of hits is written to out_len, the buffer is
-   left untouched and KR_ERR_BUFFER_TOO_SMALL is returned. */
+   principal is null (no principal) or an array of principal_count group ids;
+   a non-null pointer with a zero count is the empty principal, which sees only
+   public chunks. A restricted index without a principal returns
+   KR_ERR_PRINCIPAL_REQUIRED. The hits are written into the caller-owned
+   out_hits buffer. When out_cap is too small, the required number of hits is
+   written to out_len, the buffer is left untouched and
+   KR_ERR_BUFFER_TOO_SMALL is returned. */
 KrStatus kr_query(
     const KrIndex *handle,
     const char *text,
@@ -85,6 +98,8 @@ KrStatus kr_query(
     uint32_t vector_len,
     uint32_t k,
     uint32_t mode,
+    const uint32_t *principal,
+    uint32_t principal_count,
     KrHit *out_hits,
     uint32_t out_cap,
     uint32_t *out_len
