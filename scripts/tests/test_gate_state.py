@@ -168,6 +168,7 @@ class TestGateState(unittest.TestCase):
         self.assertIn("not ready reason: load=2.5", message)
         self.assertIn("Suggested fixes", message)
 
+    @unittest.skipIf(sys.platform != "linux", "gate-run.sh is Linux-only")
     @unittest.skipUnless(
         all(
             (REPO / "bench" / "datasets" / ds / "corpus.jsonl").is_file()

@@ -494,6 +494,83 @@ def _collect_toolchain() -> dict[str, str | None]:
 
 def collect_manifest(profile: str = "unnamed", repo_dir: str = ".") -> dict[str, Any]:
     """采集完整的硬件与环境清单字典。"""
+    captured_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    prof = profile or "unnamed"
+    if not sys.platform.startswith("linux"):
+        return {
+            "schema": "kr-hw-manifest/1",
+            "captured_utc": captured_utc,
+            "profile": prof,
+            "cpu": {
+                "model": None,
+                "vendor": None,
+                "family": None,
+                "model_id": None,
+                "stepping": None,
+                "sockets": None,
+                "cores_physical": None,
+                "threads": None,
+                "base_mhz": None,
+                "max_mhz": None,
+                "flags": {flag: None for flag in TARGET_FLAGS},
+            },
+            "cache": {
+                "l1d_kib_per_core": None,
+                "l1i_kib_per_core": None,
+                "l2_kib_per_core": None,
+                "l3_kib_shared": None,
+                "line_bytes": None,
+            },
+            "topology": {
+                "sockets": None,
+                "cores_physical": None,
+                "threads": None,
+                "numa_nodes": None,
+                "smt_siblings": None,
+            },
+            "frequency": {
+                "governor_by_cpu": None,
+                "power_profile": None,
+                "no_turbo": None,
+                "cur_mhz_by_cpu": None,
+                "min_mhz": None,
+                "max_mhz": None,
+            },
+            "thermal": {
+                "pkg_temp_c": None,
+                "throttle_counts": None,
+                "throttle_counts_note": "unsupported platform",
+            },
+            "power": {"ac_online": None, "battery_percent": None},
+            "memory": {
+                "total_kib": None,
+                "swap_total_kib": None,
+                "thp": None,
+                "channels": None,
+            },
+            "kernel": {"release": None, "arch": None},
+            "os": {"name": None, "version": None},
+            "storage": {
+                "repo_fs_type": None,
+                "repo_fs_mount_options": None,
+                "tmpfs_path": None,
+                "tmpfs_free_kib": None,
+            },
+            "toolchain": None,
+            "load": {"avg1": None, "avg5": None, "avg15": None},
+            "bench_ready": {
+                "ready": False,
+                "reason": "unsupported platform",
+                "checks": [
+                    {
+                        "name": "platform",
+                        "ok": False,
+                        "detail": f"unsupported platform: {sys.platform}",
+                    }
+                ],
+            },
+        }
+
     cpuinfo_text = read_text_safe("/proc/cpuinfo")
     cpu_meta = parse_cpuinfo_meta(cpuinfo_text)
     cpu_flags = parse_cpuinfo_flags(cpuinfo_text)
@@ -567,6 +644,9 @@ def collect_manifest(profile: str = "unnamed", repo_dir: str = ".") -> dict[str,
 
 def print_bench_fix_instructions(bench_ready: dict[str, Any]) -> None:
     """以纯文本形式打印基准测试就绪修复建议（绝不自动执行）。"""
+    if bench_ready.get("reason") == "unsupported platform":
+        print("Machine is NOT bench-ready: unsupported platform (Linux only; see docs/MACOS.md)", file=sys.stderr)
+        return
     print("Machine is NOT bench-ready:", file=sys.stderr)
     for chk in bench_ready.get("checks", []):
         if not chk.get("ok"):

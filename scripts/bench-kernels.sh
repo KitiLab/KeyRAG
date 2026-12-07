@@ -3,6 +3,11 @@
 # saves JSON under bench/results/, and generates docs/KERNELS.md.
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Linux only: see docs/MACOS.md" >&2
+    exit 3
+fi
+
 WAIT_MINS="${KR_WAIT_READY_MINS:-10}"
 ALLOW_NOT_READY=0
 for arg in "$@"; do

@@ -1,6 +1,33 @@
 #include "kr_kernels_internal.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__) && defined(__x86_64__)
+#include <cpuid.h>
+
+static void kr_detect_x86_features(int *has_avx2, int *has_sse42) {
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    *has_avx2 = 0;
+    *has_sse42 = 0;
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        *has_sse42 = (ecx & bit_SSE4_2) ? 1 : 0;
+        int has_osxsave = (ecx & bit_OSXSAVE) ? 1 : 0;
+        int has_avx = (ecx & bit_AVX) ? 1 : 0;
+        int has_fma = (ecx & bit_FMA) ? 1 : 0;
+        if (has_osxsave && has_avx && has_fma) {
+            unsigned int xcr0_lo = 0, xcr0_hi = 0;
+            __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+            if ((xcr0_lo & 0x6) == 0x6) {
+                unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
+                if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
+                    if ((ebx7 & bit_AVX2) && (ebx7 & bit_BMI2)) {
+                        *has_avx2 = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
 
 static kr_isa_t g_active_isa = KR_ISA_SCALAR;
 static int g_has_avx2 = 0;
@@ -27,9 +54,13 @@ static size_t (*fn_bitmap_iterate)(const uint64_t * restrict, size_t, uint32_t *
 static uint32_t (*fn_crc32c)(uint32_t, const uint8_t *, size_t) = kr_crc32c_ref;
 
 void kr_kernels_init(void) {
+#if defined(__APPLE__) && defined(__x86_64__)
+    kr_detect_x86_features(&g_has_avx2, &g_has_sse42);
+#else
     __builtin_cpu_init();
     g_has_avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
     g_has_sse42 = __builtin_cpu_supports("sse4.2") ? 1 : 0;
+#endif
 
     const char *force = getenv("KR_FORCE_ISA");
     int use_avx2 = g_has_avx2;

@@ -21,6 +21,11 @@
 # hardware gate, the benchmark, or the summary writer.
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Linux only: see docs/MACOS.md" >&2
+    exit 3
+fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 

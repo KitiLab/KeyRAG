@@ -2,6 +2,11 @@
 # 硬件基准测试编排脚本：就绪轮询等待、冷却、交替运行 gcc/clang 并执行每点温度门控与总等待预算控制。
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Linux only: see docs/MACOS.md" >&2
+    exit 3
+fi
+
 ALLOW_NOT_READY=0
 QUICK_FLAG=""
 COOLDOWN=60

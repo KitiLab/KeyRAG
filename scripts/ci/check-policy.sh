@@ -18,9 +18,14 @@ report_fail() {
 
 # R1: 零 crates.io / git 依赖检查（覆盖仓库任意深度的被跟踪 Cargo.toml，仅允许 workspace 内 kr-* path 依赖）
 if python3 - <<'PY'
+import re
 import subprocess
 import sys
-import tomllib
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 
 bad = []
 tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
@@ -39,12 +44,41 @@ def check_dep_table(path, section, tbl):
                 continue
         bad.append(f"{path} [{section}] {name}={spec!r}")
 
+def parse_dep_sections_py39(raw_bytes):
+    # Minimal fallback for Python <3.11 without tomllib.
+    text = raw_bytes.decode("utf-8")
+    sec = None
+    dep_secs = ("dependencies", "dev-dependencies", "build-dependencies", "workspace.dependencies")
+    for line in text.splitlines():
+        s = line.split("#", 1)[0].strip()
+        if not s:
+            continue
+        m = re.match(r"^\[([^\[\]]+)\]$", s)
+        if m:
+            sec = m.group(1).strip()
+            continue
+        if sec is None:
+            continue
+        is_dep = sec in dep_secs or (sec.startswith("target.") and any(sec.endswith("." + d) for d in ("dependencies", "dev-dependencies", "build-dependencies")))
+        if not is_dep or "=" not in s:
+            continue
+        name, _, val = s.partition("=")
+        name = name.strip().strip('"').strip("'")
+        val = val.strip()
+        if name.startswith("kr-") and "path" in val and not any(k in val for k in ("git", "registry", "version")):
+            continue
+        bad.append(f"{p} [{sec}] {name}={val!r}")
+
 for p in toml_files:
     try:
         with open(p, "rb") as f:
-            data = tomllib.load(f)
+            raw = f.read()
     except FileNotFoundError:
         continue
+    if tomllib is None:
+        parse_dep_sections_py39(raw)
+        continue
+    data = tomllib.loads(raw.decode("utf-8"))
     for sec in ("dependencies", "dev-dependencies", "build-dependencies"):
         check_dep_table(p, sec, data.get(sec))
     ws = data.get("workspace", {})
@@ -382,7 +416,28 @@ import sys
 
 tracked = subprocess.check_output(["git", "ls-files", "bench/harness/kr_bench"], text=True).splitlines()
 py_files = sorted(p for p in tracked if p.endswith(".py"))
-allowed_top = set(sys.stdlib_module_names) | {"kr_bench", "__future__"}
+stdlib_names = getattr(sys, "stdlib_module_names", None)
+if stdlib_names is None:
+    import os
+    import sysconfig
+
+    names = set(sys.builtin_module_names)
+    stdlib_dir = sysconfig.get_path("stdlib")
+    if stdlib_dir and os.path.isdir(stdlib_dir):
+        for entry in os.listdir(stdlib_dir):
+            if entry in ("site-packages", "dist-packages", "__pycache__"):
+                continue
+            if entry.endswith(".py"):
+                names.add(entry[:-3])
+            elif os.path.isdir(os.path.join(stdlib_dir, entry)):
+                names.add(entry)
+        dyn = os.path.join(stdlib_dir, "lib-dynload")
+        if os.path.isdir(dyn):
+            for entry in os.listdir(dyn):
+                if entry.endswith(".so"):
+                    names.add(entry.split(".", 1)[0])
+    stdlib_names = frozenset(names)
+allowed_top = set(stdlib_names) | {"kr_bench", "__future__"}
 bad = []
 
 for p in py_files:

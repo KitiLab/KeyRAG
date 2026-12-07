@@ -2,6 +2,11 @@
 # 创建或重建基线适配器使用的隔离 Python 虚拟环境，仅安装带 sha256 校验的锁定依赖。
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Linux only: see docs/MACOS.md" >&2
+    exit 3
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BASELINES_DIR="${REPO_ROOT}/bench/baselines"

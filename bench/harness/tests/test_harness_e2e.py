@@ -209,6 +209,7 @@ class TestHarnessE2E(unittest.TestCase):
         with self.assertRaises(ValueError):
             discover_systems(repo3)
 
+    @unittest.skipIf(sys.platform != "linux", "requires Linux /proc process tree and VmHWM")
     def test_timeout_kills_process_group_and_child_and_rss_sampling(self) -> None:
         # 超时强杀子进程组且无残留进程
         repo, env = self._setup_repo(fake_mode="spawn_child_timeout")

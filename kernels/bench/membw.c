@@ -3,6 +3,10 @@
  * 测试项：read_bw（只读流式带宽）、copy_bw（拷贝带宽）、latency（缓存行指针追踪延迟）。
  */
 
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+
 #include <errno.h>
 #include <immintrin.h>
 #include <pthread.h>
@@ -66,7 +70,9 @@ static void *alloc_buf(size_t bytes, int hugepages_madvise) {
         return NULL;
     }
     if (hugepages_madvise) {
+#ifdef MADV_HUGEPAGE
         (void)madvise(p, map_len, MADV_HUGEPAGE);
+#endif
     }
     /* 预热并提交所有物理页，避免计时阶段缺页中断干扰 */
     volatile uint8_t *vp = (volatile uint8_t *)p;
@@ -187,6 +193,48 @@ static uint64_t chase_pointers(const lat_node_t *start, size_t steps) {
     return (uint64_t)(uintptr_t)cur;
 }
 
+#if !defined(__linux__)
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    unsigned count;
+    unsigned trip_count;
+} kr_barrier_t;
+
+static int kr_barrier_init(kr_barrier_t *b, const void *attr, unsigned count) {
+    (void)attr;
+    pthread_mutex_init(&b->mutex, NULL);
+    pthread_cond_init(&b->cond, NULL);
+    b->count = 0;
+    b->trip_count = count;
+    return 0;
+}
+
+static int kr_barrier_wait(kr_barrier_t *b) {
+    pthread_mutex_lock(&b->mutex);
+    b->count++;
+    if (b->count >= b->trip_count) {
+        b->count = 0;
+        pthread_cond_broadcast(&b->cond);
+        pthread_mutex_unlock(&b->mutex);
+        return 1;
+    }
+    pthread_cond_wait(&b->cond, &b->mutex);
+    pthread_mutex_unlock(&b->mutex);
+    return 0;
+}
+
+static int kr_barrier_destroy(kr_barrier_t *b) {
+    pthread_cond_destroy(&b->cond);
+    pthread_mutex_destroy(&b->mutex);
+    return 0;
+}
+#define pthread_barrier_t kr_barrier_t
+#define pthread_barrier_init kr_barrier_init
+#define pthread_barrier_wait kr_barrier_wait
+#define pthread_barrier_destroy kr_barrier_destroy
+#endif
+
 typedef struct {
     int tid;
     int cpu_id;
@@ -203,11 +251,15 @@ typedef struct {
 } worker_arg_t;
 
 static void pin_to_cpu(int cpu_id) {
+#ifdef __linux__
     if (cpu_id < 0) return;
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET((unsigned)cpu_id, &set);
     (void)sched_setaffinity(0, sizeof(set), &set);
+#else
+    (void)cpu_id;
+#endif
 }
 
 static void *worker_fn(void *raw) {

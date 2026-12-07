@@ -96,6 +96,17 @@ class TestHwCaptureParsers(unittest.TestCase):
         self.assertIsNone(re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", raw))
         self.assertIsNone(re.search(r"\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b", raw))
 
+    def test_non_linux_manifest_and_reason(self) -> None:
+        from unittest import mock
+
+        with mock.patch.object(hwcapture.sys, "platform", "darwin"):
+            manifest = hwcapture.collect_manifest(profile="test-macos")
+        self.assertIsNone(manifest["cpu"]["model"])
+        self.assertIsNone(manifest["memory"]["total_kib"])
+        self.assertIsNone(manifest["load"]["avg1"])
+        self.assertFalse(manifest["bench_ready"]["ready"])
+        self.assertEqual(manifest["bench_ready"]["reason"], "unsupported platform")
+
 
 if __name__ == "__main__":
     unittest.main()

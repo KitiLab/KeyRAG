@@ -83,6 +83,7 @@ class TestReproM1(unittest.TestCase):
         with self.assertRaises(PreflightError):
             run_benchmark("fake", "ds", k=2, allow_not_ready=True, repo_root=tmp)
 
+    @unittest.skipIf(sys.platform != "linux", "requires Linux /proc process tree")
     def test_f2_setsid_child_without_stdout_is_detected_and_killed(self) -> None:
         tmp, _ = self._setup("setsid_no_stdout")
         pid_f = tmp / "child.pid"
@@ -105,6 +106,7 @@ class TestReproM1(unittest.TestCase):
         self.assertEqual(res["status"], "error")
         self.assertEqual(sha256_file(ds_dir / "corpus.jsonl"), master_before)
 
+    @unittest.skipIf(sys.platform != "linux", "requires Linux /proc process tree")
     def test_f2_setsid_inherit_stdout_does_not_hang(self) -> None:
         tmp, _ = self._setup("setsid_inherit_stdout")
         pid_f = tmp / "child.pid"

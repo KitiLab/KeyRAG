@@ -2,6 +2,11 @@
 # 开发环境诊断脚本：检查必需与可选工具链、共享内存、Git 与 GitHub 认证状态。
 set -euo pipefail
 
+if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "Linux only: see docs/MACOS.md" >&2
+    exit 3
+fi
+
 PASS_COUNT=0
 WARN_COUNT=0
 FAIL_COUNT=0
