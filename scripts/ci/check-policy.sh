@@ -353,6 +353,13 @@ for wf in workflows:
             continue
         indent = len(m.group(1))
         inline_val = m.group(2).split("#", 1)[0].strip()
+        if "".join(inline_val.split()) == "{}":
+            # job 层 {} 表示撤销全部权限，是合法的限制性写法；顶层仍必须显式 contents: read
+            if indent == 0:
+                has_top_perm = True
+                bad.append(f"{wf}:{i+1}: top-level permissions must be strictly 'contents: read' (got {{}})")
+            i += 1
+            continue
         if inline_val:
             bad.append(f"{wf}:{i+1}: scalar permissions '{inline_val}' is forbidden")
             i += 1
