@@ -20,6 +20,9 @@ This repository supports building and running unit/kernel tests on macOS (Intel 
   - `python3 -m unittest discover -s scripts/tests`
   - `python3 -m unittest discover -s bench/harness/tests -t bench/harness`
   - Linux-only `/proc` process-tree tests (`test_timeout_kills_process_group_and_child_and_rss_sampling`, `test_f2_setsid_child_without_stdout_is_detected_and_killed`, `test_f2_setsid_inherit_stdout_does_not_hang`) and `test_dry_run_skips_completed_entries` (`gate-run.sh`) are skipped via `@unittest.skipIf(sys.platform != "linux", ...)`.
+- **Embedding cache & static model regeneration**:
+  - `scripts/regen-embeddings.sh [--dry-run] <dataset>...` works on both Linux and macOS. On macOS `x86_64`, it creates `bench/baselines/.venv` with Python `3.13` from `bench/baselines/requirements-macos.lock` (`onnxruntime==1.23.2` instead of Linux `1.32.0`, because `1.32.0` dropped `macosx_x86_64` wheels). See [LOCAL-DATA.md](LOCAL-DATA.md).
+  - `scripts/dev/check-dense-quality.py <dataset>` verifies cached `nDCG@10` and `recall@100` using `numpy` + `kr_bench.metrics`.
 
 ## What Is Linux-Only
 
