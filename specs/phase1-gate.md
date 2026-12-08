@@ -2,6 +2,8 @@
 
 Status: **approved by the owners' delegate (2026-12-03)**
 
+> **Phase 1 closure note:** Phase 1 closed with **G1 PASS**, **G3 PASS**, **G4 PASS**, **G5 PASS**, and **G2 FAIL (0/4)**. Per [ADR-0009](../docs/decisions/0009-carry-lexical-speed-debt.md), the G2 thresholds below remain unchanged and the lexical speed debt is carried into Phase 2.
+
 Phase 1 (Text Hybrid Core) is complete only when all five gates (**G1–G5**) pass on `main` and are recorded by the independent reviewer.
 
 ## G1: Engine Parity (Quality)

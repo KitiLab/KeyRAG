@@ -230,15 +230,25 @@ No phase starts until the previous phase's gate is passed and recorded.
 ## 10. Repository layout
 
 ```
-keyrag/
-  AGENTS.md          rules every agent reads first
-  PLAN.md            this document, mirrored in the repo
-  core/              Rust: segments, query engine, router, verifier, packer
-  kernels/           C: SIMD kernels and scalar references
-  ingest/            parsing, chunking, modality adapters
-  bench/             KeyRAG-Bench (separable project)
-  specs/             interface and format specs, written before code
-  docs/decisions/    decision records
+KeyRAG/
+  AGENTS.md  README.md  PLAN.md  SPEC.md  LICENSE  NOTICE
+  Cargo.toml                 workspace
+  crates/
+    kr-kernels/              Rust wrappers and build.rs for the C kernels
+    kr-format/               segment reader and writer, mmap module
+    kr-index/                inverted, dense, graph, columns
+    kr-engine/               query plan, fusion, packer, lifecycle
+    kr-models/               tokenizer, tensor runtime, encoders, router, verifier
+    kr-ingest/               adapters and chunking
+    kr-capi/                 C ABI (staticlib and cdylib)
+    kr-cli/                  the keyrag command
+  kernels/                   C sources: include, src, ref, tests, bench
+  bench/                     harness, datasets, baselines, results
+  specs/                     detailed specs, written before code
+  docs/decisions/            decision records
+  docs/ENV.md                toolchain and hardware notes
+  scripts/                   doctor, hardware capture, helpers
+  .github/workflows/         CI
 ```
 
 ## 11. Definition of done (any task)
@@ -263,6 +273,7 @@ Each decision gets a record in docs/decisions/ with the question, options, choic
 | D-003 | Dependency policy | Accepted | Zero crates.io dependencies in the engine workspace (see docs/decisions/0001-dependency-policy.md) |
 | D-004 | Hardware target: CPU architecture and SIMD level for the pinned benchmark machine | Resolved | KR-HW-1, x86-64-v3 baseline with scalar fallback |
 | D-005 | License and governance of the engine and the benchmark | Accepted | Apache-2.0 for code, CC BY 4.0 for docs/specs/results (see docs/decisions/0002-license.md) |
+| D-006 | Dense search structure | Accepted | HNSW (`M=32, efc=200, ef=64`) in `SEC_HNSW` (see docs/decisions/0006-dense-structure.md and 0008-dense-structure-rule.md) |
 | D-007 | Benchmark harness language | Resolved | Python 3 stdlib core with subprocess adapter protocol (see docs/decisions/0005-bench-harness-language.md) |
 | D-010 | Repository visibility | Accepted | Public repository (see docs/decisions/0003-repo-visibility.md) |
 

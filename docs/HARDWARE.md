@@ -1,5 +1,7 @@
 # KR-HW-1 Hardware Measurements
 
+> **Environment note:** These measurements were captured on the historical Fedora Linux `KR-HW-1` environment. Local macOS `x86_64` development is documented in [MACOS.md](MACOS.md); macOS timings are development references only.
+
 - **Captured (UTC):** `2026-12-01T13:23:28Z`
 - **Source result file:** `bench/results/hw-20261201T132327Z.json` (gitignored, reproduced via `./scripts/bench-hw.sh`)
 - **Profile:** `KR-HW-1` — `Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz` (4 physical cores / 8 threads, `avx2`, `fma`, `bmi2`, no `avx512f`)
