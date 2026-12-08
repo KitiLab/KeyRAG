@@ -134,6 +134,17 @@ size_t kr_bitmap_iterate(const uint64_t * restrict a, size_t n_words, uint32_t *
 
 uint32_t kr_crc32c(uint32_t init_crc, const uint8_t * data, size_t len);
 
+/* Tensor runtime kernels (KR-M01) */
+void kr_f32_matmul(const float * restrict a, const float * restrict b, float * restrict c, size_t m, size_t n, size_t k);
+void kr_f32_matmul_nt(const float * restrict a, const float * restrict b_t, float * restrict c, size_t m, size_t n, size_t k);
+void kr_i8_matmul_i32(const int8_t * restrict a, const int8_t * restrict b_t, int32_t * restrict c, size_t m, size_t n, size_t k);
+void kr_i8_matmul_q(const int8_t * restrict a, const float * restrict a_scales, const int8_t * restrict b_t, const float * restrict b_scales, const float * restrict bias, float * restrict c, size_t m, size_t n, size_t k);
+void kr_quantize_i8_rows(const float * restrict src, size_t rows, size_t dim, int8_t * restrict dst, float * restrict out_scales);
+void kr_f32_layernorm(const float * x, const float * restrict gamma, const float * restrict beta, float * out, size_t rows, size_t dim, float eps);
+void kr_f32_softmax(const float * x, float * out, size_t rows, size_t cols);
+void kr_f32_gelu(const float * x, float * out, size_t len);
+void kr_f32_sdpa(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale);
+
 #ifdef __cplusplus
 }
 #endif

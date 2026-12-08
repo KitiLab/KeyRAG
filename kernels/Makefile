@@ -6,8 +6,8 @@ AVX2_FLAGS = -mavx2 -mfma -mbmi2
 SSE42_FLAGS = -msse4.2
 OUT_DIR = ../target/kr-kernels
 
-REF_SRCS = ref/dense_ref.c ref/lexical_ref.c ref/bitmap_crc_ref.c
-AVX2_SRCS = src/dense_avx2.c src/lexical_avx2.c src/bitmap_avx2.c
+REF_SRCS = ref/dense_ref.c ref/lexical_ref.c ref/bitmap_crc_ref.c ref/tensor_ref.c
+AVX2_SRCS = src/dense_avx2.c src/lexical_avx2.c src/bitmap_avx2.c src/tensor_avx2.c
 SSE42_SRCS = src/crc32c_sse42.c
 DISP_SRCS = src/dispatch.c
 
@@ -20,9 +20,11 @@ $(OUT_DIR)/libkr_kernels.a: $(REF_SRCS) $(AVX2_SRCS) $(SSE42_SRCS) $(DISP_SRCS) 
 	$(CC_GCC) $(BASE_CFLAGS) -c ref/dense_ref.c -o $(OUT_DIR)/obj/dense_ref.o
 	$(CC_GCC) $(BASE_CFLAGS) -c ref/lexical_ref.c -o $(OUT_DIR)/obj/lexical_ref.o
 	$(CC_GCC) $(BASE_CFLAGS) -c ref/bitmap_crc_ref.c -o $(OUT_DIR)/obj/bitmap_crc_ref.o
+	$(CC_GCC) $(BASE_CFLAGS) -c ref/tensor_ref.c -o $(OUT_DIR)/obj/tensor_ref.o
 	$(CC_GCC) $(BASE_CFLAGS) $(AVX2_FLAGS) -c src/dense_avx2.c -o $(OUT_DIR)/obj/dense_avx2.o
 	$(CC_GCC) $(BASE_CFLAGS) $(AVX2_FLAGS) -c src/lexical_avx2.c -o $(OUT_DIR)/obj/lexical_avx2.o
 	$(CC_GCC) $(BASE_CFLAGS) $(AVX2_FLAGS) -c src/bitmap_avx2.c -o $(OUT_DIR)/obj/bitmap_avx2.o
+	$(CC_GCC) $(BASE_CFLAGS) $(AVX2_FLAGS) -c src/tensor_avx2.c -o $(OUT_DIR)/obj/tensor_avx2.o
 	$(CC_GCC) $(BASE_CFLAGS) $(SSE42_FLAGS) -c src/crc32c_sse42.c -o $(OUT_DIR)/obj/crc32c_sse42.o
 	$(CC_GCC) $(BASE_CFLAGS) -c src/dispatch.c -o $(OUT_DIR)/obj/dispatch.o
 	ar rcs $@ $(OUT_DIR)/obj/*.o
@@ -32,9 +34,11 @@ define BUILD_TEST
 	$2 $3 -c ref/dense_ref.c -o $(OUT_DIR)/$1/dense_ref.o
 	$2 $3 -c ref/lexical_ref.c -o $(OUT_DIR)/$1/lexical_ref.o
 	$2 $3 -c ref/bitmap_crc_ref.c -o $(OUT_DIR)/$1/bitmap_crc_ref.o
+	$2 $3 -c ref/tensor_ref.c -o $(OUT_DIR)/$1/tensor_ref.o
 	$2 $3 $(AVX2_FLAGS) -c src/dense_avx2.c -o $(OUT_DIR)/$1/dense_avx2.o
 	$2 $3 $(AVX2_FLAGS) -c src/lexical_avx2.c -o $(OUT_DIR)/$1/lexical_avx2.o
 	$2 $3 $(AVX2_FLAGS) -c src/bitmap_avx2.c -o $(OUT_DIR)/$1/bitmap_avx2.o
+	$2 $3 $(AVX2_FLAGS) -c src/tensor_avx2.c -o $(OUT_DIR)/$1/tensor_avx2.o
 	$2 $3 $(SSE42_FLAGS) -c src/crc32c_sse42.c -o $(OUT_DIR)/$1/crc32c_sse42.o
 	$2 $3 -c src/dispatch.c -o $(OUT_DIR)/$1/dispatch.o
 	$2 $3 tests/test_kernels.c $(OUT_DIR)/$1/*.o -lm -o $(OUT_DIR)/$1/test_kernels

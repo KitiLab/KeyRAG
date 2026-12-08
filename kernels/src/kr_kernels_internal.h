@@ -49,4 +49,25 @@ uint64_t kr_bitmap_popcount_avx2(const uint64_t * restrict a, size_t n_words);
 size_t kr_bitmap_iterate_avx2(const uint64_t * restrict a, size_t n_words, uint32_t * restrict out_ids, size_t max_ids);
 uint32_t kr_crc32c_sse42(uint32_t init_crc, const uint8_t * data, size_t len);
 
+/* Tensor runtime scalar & AVX2 (KR-M01) */
+void kr_f32_matmul_ref(const float * restrict a, const float * restrict b, float * restrict c, size_t m, size_t n, size_t k);
+void kr_f32_matmul_nt_ref(const float * restrict a, const float * restrict b_t, float * restrict c, size_t m, size_t n, size_t k);
+void kr_i8_matmul_i32_ref(const int8_t * restrict a, const int8_t * restrict b_t, int32_t * restrict c, size_t m, size_t n, size_t k);
+void kr_i8_matmul_q_ref(const int8_t * restrict a, const float * restrict a_scales, const int8_t * restrict b_t, const float * restrict b_scales, const float * restrict bias, float * restrict c, size_t m, size_t n, size_t k);
+void kr_quantize_i8_rows_ref(const float * restrict src, size_t rows, size_t dim, int8_t * restrict dst, float * restrict out_scales);
+void kr_f32_layernorm_ref(const float * x, const float * restrict gamma, const float * restrict beta, float * out, size_t rows, size_t dim, float eps);
+void kr_f32_softmax_ref(const float * x, float * out, size_t rows, size_t cols);
+void kr_f32_gelu_ref(const float * x, float * out, size_t len);
+void kr_f32_sdpa_ref(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale);
+
+void kr_f32_matmul_avx2(const float * restrict a, const float * restrict b, float * restrict c, size_t m, size_t n, size_t k);
+void kr_f32_matmul_nt_avx2(const float * restrict a, const float * restrict b_t, float * restrict c, size_t m, size_t n, size_t k);
+void kr_i8_matmul_i32_avx2(const int8_t * restrict a, const int8_t * restrict b_t, int32_t * restrict c, size_t m, size_t n, size_t k);
+void kr_i8_matmul_q_avx2(const int8_t * restrict a, const float * restrict a_scales, const int8_t * restrict b_t, const float * restrict b_scales, const float * restrict bias, float * restrict c, size_t m, size_t n, size_t k);
+void kr_quantize_i8_rows_avx2(const float * restrict src, size_t rows, size_t dim, int8_t * restrict dst, float * restrict out_scales);
+void kr_f32_layernorm_avx2(const float * x, const float * restrict gamma, const float * restrict beta, float * out, size_t rows, size_t dim, float eps);
+void kr_f32_softmax_avx2(const float * x, float * out, size_t rows, size_t cols);
+void kr_f32_gelu_avx2(const float * x, float * out, size_t len);
+void kr_f32_sdpa_avx2(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale);
+
 #endif /* KR_KERNELS_INTERNAL_H */
