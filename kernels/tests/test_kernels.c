@@ -410,16 +410,19 @@ int main(void) {
 
         /* Zero/one dimensions */
         float dummy_f[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+        float dummy_f2[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+        float dummy_out[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         int8_t dummy_i8[4] = {1, -1, 2, -2};
+        int8_t dummy_i8_b[4] = {1, -1, 2, -2};
         int32_t dummy_i32[4] = {99, 99, 99, 99};
-        kr_f32_matmul_ref(dummy_f, dummy_f, dummy_f, 0, 2, 2);
-        kr_f32_matmul_avx2(dummy_f, dummy_f, dummy_f, 0, 2, 2);
-        kr_f32_matmul_nt_ref(dummy_f, dummy_f, dummy_f, 2, 0, 2);
-        kr_f32_matmul_nt_avx2(dummy_f, dummy_f, dummy_f, 2, 0, 2);
-        kr_i8_matmul_i32_ref(dummy_i8, dummy_i8, dummy_i32, 2, 2, 0);
+        kr_f32_matmul_ref(dummy_f, dummy_f2, dummy_out, 0, 2, 2);
+        kr_f32_matmul_avx2(dummy_f, dummy_f2, dummy_out, 0, 2, 2);
+        kr_f32_matmul_nt_ref(dummy_f, dummy_f2, dummy_out, 2, 0, 2);
+        kr_f32_matmul_nt_avx2(dummy_f, dummy_f2, dummy_out, 2, 0, 2);
+        kr_i8_matmul_i32_ref(dummy_i8, dummy_i8_b, dummy_i32, 2, 2, 0);
         CHECK(dummy_i32[0] == 0 && dummy_i32[3] == 0);
         dummy_i32[0] = 99; dummy_i32[3] = 99;
-        kr_i8_matmul_i32_avx2(dummy_i8, dummy_i8, dummy_i32, 2, 2, 0);
+        kr_i8_matmul_i32_avx2(dummy_i8, dummy_i8_b, dummy_i32, 2, 2, 0);
         CHECK(dummy_i32[0] == 0 && dummy_i32[3] == 0);
         kr_f32_layernorm_ref(dummy_f, NULL, NULL, dummy_f, 0, 4, 1e-12f);
         kr_f32_layernorm_avx2(dummy_f, NULL, NULL, dummy_f, 0, 4, 1e-12f);
