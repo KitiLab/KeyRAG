@@ -57,3 +57,22 @@ exact conversion command is recorded in [ENGINE.md](ENGINE.md) and
 
 Dataset licenses are separate from model licenses and are tracked in
 [DATASETS.md](DATASETS.md).
+
+## Phase 2 D-001 Candidate: `sentence-transformers/all-MiniLM-L6-v2`
+
+| Field | Value |
+| :--- | :--- |
+| Model | `sentence-transformers/all-MiniLM-L6-v2` |
+| Source | <https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2> |
+| License | `Apache-2.0` (verified on Hugging Face model card) |
+| Pinned revision | `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` |
+| Architecture | `BertModel` (`hidden_size=384`, `num_hidden_layers=6`, `num_attention_heads=12`, `intermediate_size=1536`, `hidden_act=gelu`, `layer_norm_eps=1e-12`, `vocab_size=30522`, `max_position_embeddings=512`, `max_seq_length=256`, `pooling=mean`, `normalize=l2`) |
+| Parameters | `22.7M` |
+| `config.json` SHA-256 | `953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41` |
+| `vocab.txt` SHA-256 | `07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3` |
+| `model.safetensors` SHA-256 | `53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db` |
+| `onnx/model.onnx` SHA-256 | `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452` |
+
+### Evaluation-Data Overlap Note
+
+Per the upstream model card, `all-MiniLM-L6-v2` was trained on over 1B sentence pairs including `MS MARCO` triplets (`9,144,553`), `Natural Questions` (`100,231`), and `SQuAD 2.0` (`87,599`). None of `scifact`, `nfcorpus`, or `fiqa` appear in the listed training sources, whereas `SQuAD 2.0` and `Natural Questions` overlap with Phase 2 WP-C abstention/multi-hop (`MuSiQue`) sources and must be flagged in WP-C evaluation.

@@ -42,6 +42,9 @@ impl StaticEmbedder {
     }
 
     pub fn from_krm(model: &KrmModel) -> Result<Self, FormatError> {
+        if model.version() != crate::krm::KRM_VERSION {
+            return Err(FormatError::UnsupportedVersion(model.version() as u16));
+        }
         model.verify_all()?;
         let (_, vocab_bytes) = model
             .tensor("vocab")
