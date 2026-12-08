@@ -58,9 +58,11 @@ fn main() {
         (&ref_dir, "dense_ref.c", &[]),
         (&ref_dir, "lexical_ref.c", &[]),
         (&ref_dir, "bitmap_crc_ref.c", &[]),
+        (&ref_dir, "tensor_ref.c", &[]),
         (&src_dir, "dense_avx2.c", &["-mavx2", "-mfma", "-mbmi2"]),
         (&src_dir, "lexical_avx2.c", &["-mavx2", "-mfma", "-mbmi2"]),
         (&src_dir, "bitmap_avx2.c", &["-mavx2", "-mfma", "-mbmi2"]),
+        (&src_dir, "tensor_avx2.c", &["-mavx2", "-mfma", "-mbmi2"]),
         (&src_dir, "crc32c_sse42.c", &["-msse4.2"]),
         (&src_dir, "dispatch.c", &[]),
     ];

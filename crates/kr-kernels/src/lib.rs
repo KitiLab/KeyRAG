@@ -141,6 +141,72 @@ mod ffi {
             max_ids: usize,
         ) -> usize;
         pub fn kr_crc32c(init_crc: u32, data: *const u8, len: usize) -> u32;
+        pub fn kr_f32_matmul(
+            a: *const f32,
+            b: *const f32,
+            c: *mut f32,
+            m: usize,
+            n: usize,
+            k: usize,
+        );
+        pub fn kr_f32_matmul_nt(
+            a: *const f32,
+            b_t: *const f32,
+            c: *mut f32,
+            m: usize,
+            n: usize,
+            k: usize,
+        );
+        pub fn kr_i8_matmul_i32(
+            a: *const i8,
+            b_t: *const i8,
+            c: *mut i32,
+            m: usize,
+            n: usize,
+            k: usize,
+        );
+        pub fn kr_i8_matmul_q(
+            a: *const i8,
+            a_scales: *const f32,
+            b_t: *const i8,
+            b_scales: *const f32,
+            bias: *const f32,
+            c: *mut f32,
+            m: usize,
+            n: usize,
+            k: usize,
+        );
+        pub fn kr_quantize_i8_rows(
+            src: *const f32,
+            rows: usize,
+            dim: usize,
+            dst: *mut i8,
+            out_scales: *mut f32,
+        );
+        pub fn kr_f32_layernorm(
+            x: *const f32,
+            gamma: *const f32,
+            beta: *const f32,
+            out: *mut f32,
+            rows: usize,
+            dim: usize,
+            eps: f32,
+        );
+        pub fn kr_f32_softmax(x: *const f32, out: *mut f32, rows: usize, cols: usize);
+        pub fn kr_f32_gelu(x: *const f32, out: *mut f32, len: usize);
+        pub fn kr_f32_sdpa(
+            q: *const f32,
+            k: *const f32,
+            v: *const f32,
+            attn_mask: *const f32,
+            mask_stride: usize,
+            out: *mut f32,
+            scratch: *mut f32,
+            seq_q: usize,
+            seq_k: usize,
+            head_dim: usize,
+            scale: f32,
+        );
     }
 }
 
@@ -754,4 +820,567 @@ mod tests {
         assert_eq!(bitmap_iterate(&dst, &mut out), 2);
         assert_eq!(&out[..2], &[0, 3]);
     }
+
+    #[test]
+    fn test_tensor_wrappers() {
+        let a = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let b = [1.0f32, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let mut c = [0.0f32; 4];
+        f32_matmul(&a, &b, &mut c, 2, 2, 3).unwrap();
+        assert!((c[0] - 4.0).abs() < 1e-5 && (c[1] - 5.0).abs() < 1e-5);
+        assert!((c[2] - 10.0).abs() < 1e-5 && (c[3] - 11.0).abs() < 1e-5);
+
+        let b_t = [1.0f32, 0.0, 1.0, 0.0, 1.0, 1.0];
+        f32_matmul_nt(&a, &b_t, &mut c, 2, 2, 3).unwrap();
+        assert!((c[0] - 4.0).abs() < 1e-5 && (c[1] - 5.0).abs() < 1e-5);
+
+        let mut qa = [0i8; 6];
+        let mut sa = [0.0f32; 2];
+        quantize_i8_rows(&a, 2, 3, &mut qa, &mut sa).unwrap();
+        let qb = [10i8, 20, -10, 0, 5, 5];
+        let sb = [0.1f32, 0.2f32];
+        let bias = [0.5f32, -0.5f32];
+        let mut qi32 = [0i32; 4];
+        i8_matmul_i32(&qa, &qb, &mut qi32, 2, 2, 3).unwrap();
+        i8_matmul_q(&qa, &sa, &qb, &sb, Some(&bias), &mut c, 2, 2, 3).unwrap();
+        assert!((c[0] - (qi32[0] as f32 * sa[0] * sb[0] + bias[0])).abs() < 1e-5);
+
+        let mut ln_out = [0.0f32; 6];
+        f32_layernorm(&a, None, None, &mut ln_out, 2, 3, 1e-12).unwrap();
+        assert!((ln_out[0] + 1.2247449).abs() < 1e-4);
+
+        let mut sm = [1.0f32, 2.0, 3.0];
+        f32_softmax_inplace(&mut sm, 1, 3).unwrap();
+        assert!((sm.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+
+        let mut g = [0.0f32, 1.0, -1.0];
+        f32_gelu_inplace(&mut g);
+        assert!(g[0].abs() < 1e-6 && (g[1] - 0.8413447).abs() < 1e-4);
+
+        let q = [1.0f32, 0.0, 0.0, 1.0];
+        let k = [1.0f32, 0.0, 0.0, 1.0];
+        let v = [1.0f32, 2.0, 3.0, 4.0];
+        let mask = [0.0f32, -1e9];
+        let mut out = [0.0f32; 4];
+        let mut scr = [0.0f32; 4];
+        f32_sdpa(
+            &q,
+            &k,
+            &v,
+            Some((&mask, 0)),
+            &mut out,
+            &mut scr,
+            2,
+            2,
+            2,
+            0.5,
+        )
+        .unwrap();
+        assert!((out[0] - 1.0).abs() < 1e-4 && (out[1] - 2.0).abs() < 1e-4);
+
+        assert!(f32_matmul(&a[..5], &b, &mut c, 2, 2, 3).is_err());
+        assert!(i8_matmul_q(&qa, &sa[..1], &qb, &sb, None, &mut c, 2, 2, 3).is_err());
+    }
+}
+
+pub fn f32_matmul(
+    a: &[f32],
+    b: &[f32],
+    c: &mut [f32],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), KernelError> {
+    let mk = m
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("m*k overflow"))?;
+    let kn = k
+        .checked_mul(n)
+        .ok_or(KernelError::InvalidLength("k*n overflow"))?;
+    let mn = m
+        .checked_mul(n)
+        .ok_or(KernelError::InvalidLength("m*n overflow"))?;
+    if a.len() < mk || b.len() < kn || c.len() < mn {
+        return Err(KernelError::BufferTooSmall("matmul buffer too small"));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: Slice lengths were checked against m*k, k*n, and m*n above.
+        unsafe { ffi::kr_f32_matmul(a.as_ptr(), b.as_ptr(), c.as_mut_ptr(), m, n, k) };
+    }
+    #[cfg(miri)]
+    {
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0f32;
+                for p in 0..k {
+                    acc += a[i * k + p] * b[p * n + j];
+                }
+                c[i * n + j] = acc;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn f32_matmul_nt(
+    a: &[f32],
+    b_t: &[f32],
+    c: &mut [f32],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), KernelError> {
+    let mk = m
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("m*k overflow"))?;
+    let nk = n
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("n*k overflow"))?;
+    let mn = m
+        .checked_mul(n)
+        .ok_or(KernelError::InvalidLength("m*n overflow"))?;
+    if a.len() < mk || b_t.len() < nk || c.len() < mn {
+        return Err(KernelError::BufferTooSmall("matmul_nt buffer too small"));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: Slice lengths were checked against m*k, n*k, and m*n above.
+        unsafe { ffi::kr_f32_matmul_nt(a.as_ptr(), b_t.as_ptr(), c.as_mut_ptr(), m, n, k) };
+    }
+    #[cfg(miri)]
+    {
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0f32;
+                for p in 0..k {
+                    acc += a[i * k + p] * b_t[j * k + p];
+                }
+                c[i * n + j] = acc;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn i8_matmul_i32(
+    a: &[i8],
+    b_t: &[i8],
+    c: &mut [i32],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), KernelError> {
+    let mk = m
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("m*k overflow"))?;
+    let nk = n
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("n*k overflow"))?;
+    let mn = m
+        .checked_mul(n)
+        .ok_or(KernelError::InvalidLength("m*n overflow"))?;
+    if a.len() < mk || b_t.len() < nk || c.len() < mn {
+        return Err(KernelError::BufferTooSmall(
+            "i8_matmul_i32 buffer too small",
+        ));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: Slice lengths were checked against m*k, n*k, and m*n above.
+        unsafe { ffi::kr_i8_matmul_i32(a.as_ptr(), b_t.as_ptr(), c.as_mut_ptr(), m, n, k) };
+    }
+    #[cfg(miri)]
+    {
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0i32;
+                for p in 0..k {
+                    acc += (a[i * k + p] as i32) * (b_t[j * k + p] as i32);
+                }
+                c[i * n + j] = acc;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn i8_matmul_q(
+    a: &[i8],
+    a_scales: &[f32],
+    b_t: &[i8],
+    b_scales: &[f32],
+    bias: Option<&[f32]>,
+    c: &mut [f32],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), KernelError> {
+    let mk = m
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("m*k overflow"))?;
+    let nk = n
+        .checked_mul(k)
+        .ok_or(KernelError::InvalidLength("n*k overflow"))?;
+    let mn = m
+        .checked_mul(n)
+        .ok_or(KernelError::InvalidLength("m*n overflow"))?;
+    if a.len() < mk || a_scales.len() < m || b_t.len() < nk || b_scales.len() < n || c.len() < mn {
+        return Err(KernelError::BufferTooSmall("i8_matmul_q buffer too small"));
+    }
+    if let Some(b) = bias {
+        if b.len() < n {
+            return Err(KernelError::BufferTooSmall("bias smaller than n"));
+        }
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        let bias_ptr = bias.map_or(std::ptr::null(), |b| b.as_ptr());
+        // SAFETY: All matrix, scale, and optional bias slice lengths were checked above.
+        unsafe {
+            ffi::kr_i8_matmul_q(
+                a.as_ptr(),
+                a_scales.as_ptr(),
+                b_t.as_ptr(),
+                b_scales.as_ptr(),
+                bias_ptr,
+                c.as_mut_ptr(),
+                m,
+                n,
+                k,
+            )
+        };
+    }
+    #[cfg(miri)]
+    {
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0i32;
+                for p in 0..k {
+                    acc += (a[i * k + p] as i32) * (b_t[j * k + p] as i32);
+                }
+                c[i * n + j] =
+                    (acc as f32) * (a_scales[i] * b_scales[j]) + bias.map_or(0.0, |b| b[j]);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn quantize_i8_rows(
+    src: &[f32],
+    rows: usize,
+    dim: usize,
+    dst: &mut [i8],
+    out_scales: &mut [f32],
+) -> Result<(), KernelError> {
+    let total = rows
+        .checked_mul(dim)
+        .ok_or(KernelError::InvalidLength("rows*dim overflow"))?;
+    if src.len() < total || dst.len() < total || out_scales.len() < rows {
+        return Err(KernelError::BufferTooSmall(
+            "quantize_i8_rows buffer too small",
+        ));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: Slice lengths were checked against rows*dim and rows above.
+        unsafe {
+            ffi::kr_quantize_i8_rows(
+                src.as_ptr(),
+                rows,
+                dim,
+                dst.as_mut_ptr(),
+                out_scales.as_mut_ptr(),
+            )
+        };
+    }
+    #[cfg(miri)]
+    {
+        for r in 0..rows {
+            let s = &src[r * dim..(r + 1) * dim];
+            let d = &mut dst[r * dim..(r + 1) * dim];
+            let max_abs = s.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            if max_abs == 0.0 || !max_abs.is_finite() {
+                out_scales[r] = 1.0;
+                d.fill(0);
+            } else {
+                let scale = max_abs / 127.0;
+                let inv = 1.0 / scale;
+                for (i, &v) in s.iter().enumerate() {
+                    d[i] = (v * inv).round().clamp(-127.0, 127.0) as i8;
+                }
+                out_scales[r] = scale;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn f32_layernorm(
+    x: &[f32],
+    gamma: Option<&[f32]>,
+    beta: Option<&[f32]>,
+    out: &mut [f32],
+    rows: usize,
+    dim: usize,
+    eps: f32,
+) -> Result<(), KernelError> {
+    let total = rows
+        .checked_mul(dim)
+        .ok_or(KernelError::InvalidLength("rows*dim overflow"))?;
+    if x.len() < total || out.len() < total {
+        return Err(KernelError::BufferTooSmall("layernorm buffer too small"));
+    }
+    if let Some(g) = gamma {
+        if g.len() < dim {
+            return Err(KernelError::BufferTooSmall("gamma smaller than dim"));
+        }
+    }
+    if let Some(b) = beta {
+        if b.len() < dim {
+            return Err(KernelError::BufferTooSmall("beta smaller than dim"));
+        }
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        let gp = gamma.map_or(std::ptr::null(), |g| g.as_ptr());
+        let bp = beta.map_or(std::ptr::null(), |b| b.as_ptr());
+        // SAFETY: x, out, and optional gamma/beta lengths were checked above.
+        unsafe { ffi::kr_f32_layernorm(x.as_ptr(), gp, bp, out.as_mut_ptr(), rows, dim, eps) };
+    }
+    #[cfg(miri)]
+    {
+        if rows > 0 && dim > 0 {
+            let inv_dim = 1.0 / (dim as f32);
+            for r in 0..rows {
+                let xr = &x[r * dim..(r + 1) * dim];
+                let orow = &mut out[r * dim..(r + 1) * dim];
+                let mean = xr.iter().sum::<f32>() * inv_dim;
+                let var = xr.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() * inv_dim;
+                let inv_std = 1.0 / (var + eps).sqrt();
+                for j in 0..dim {
+                    let mut v = (xr[j] - mean) * inv_std;
+                    if let Some(g) = gamma {
+                        v *= g[j];
+                    }
+                    if let Some(b) = beta {
+                        v += b[j];
+                    }
+                    orow[j] = v;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn f32_softmax(
+    x: &[f32],
+    out: &mut [f32],
+    rows: usize,
+    cols: usize,
+) -> Result<(), KernelError> {
+    let total = rows
+        .checked_mul(cols)
+        .ok_or(KernelError::InvalidLength("rows*cols overflow"))?;
+    if x.len() < total || out.len() < total {
+        return Err(KernelError::BufferTooSmall("softmax buffer too small"));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: x and out lengths were checked against rows*cols above.
+        unsafe { ffi::kr_f32_softmax(x.as_ptr(), out.as_mut_ptr(), rows, cols) };
+    }
+    #[cfg(miri)]
+    {
+        for r in 0..rows {
+            if cols == 0 {
+                break;
+            }
+            let xr = &x[r * cols..(r + 1) * cols];
+            let orow = &mut out[r * cols..(r + 1) * cols];
+            let max_v = xr.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            if !max_v.is_finite() && max_v < 0.0 {
+                orow.fill(0.0);
+                continue;
+            }
+            let mut sum = 0.0f32;
+            for j in 0..cols {
+                let d = xr[j] - max_v;
+                let e = if d < -88.37626 { 0.0 } else { d.exp() };
+                orow[j] = e;
+                sum += e;
+            }
+            let inv = if sum > 0.0 && sum.is_finite() {
+                1.0 / sum
+            } else {
+                0.0
+            };
+            for v in orow.iter_mut() {
+                *v *= inv;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn f32_softmax_inplace(buf: &mut [f32], rows: usize, cols: usize) -> Result<(), KernelError> {
+    let total = rows
+        .checked_mul(cols)
+        .ok_or(KernelError::InvalidLength("rows*cols overflow"))?;
+    if buf.len() < total {
+        return Err(KernelError::BufferTooSmall(
+            "softmax_inplace buffer too small",
+        ));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: kr_f32_softmax explicitly supports in-place (out == x) and length was checked.
+        unsafe { ffi::kr_f32_softmax(buf.as_ptr(), buf.as_mut_ptr(), rows, cols) };
+    }
+    #[cfg(miri)]
+    {
+        let copy = buf[..total].to_vec();
+        f32_softmax(&copy, buf, rows, cols)?;
+    }
+    Ok(())
+}
+
+pub fn f32_gelu(x: &[f32], out: &mut [f32]) -> Result<(), KernelError> {
+    if out.len() < x.len() {
+        return Err(KernelError::BufferTooSmall("gelu out smaller than x"));
+    }
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: out.len() >= x.len() checked above.
+        unsafe { ffi::kr_f32_gelu(x.as_ptr(), out.as_mut_ptr(), x.len()) };
+    }
+    #[cfg(miri)]
+    {
+        for (i, &v) in x.iter().enumerate() {
+            let z = v * 0.707_106_77_f32;
+            let az = z.abs();
+            let t = 1.0 / (1.0 + 0.327_591_1 * az);
+            let poly = ((((1.061_405_4 * t - 1.453_152) * t + 1.421_413_7) * t - 0.284_496_75) * t
+                + 0.254_829_6)
+                * t;
+            let erf_abs = 1.0 - poly * (-az * az).exp();
+            let erf_z = if z < 0.0 { -erf_abs } else { erf_abs };
+            out[i] = 0.5 * v * (1.0 + erf_z);
+        }
+    }
+    Ok(())
+}
+
+pub fn f32_gelu_inplace(buf: &mut [f32]) {
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: kr_f32_gelu explicitly supports in-place (out == x) over buf.len().
+        unsafe { ffi::kr_f32_gelu(buf.as_ptr(), buf.as_mut_ptr(), buf.len()) };
+    }
+    #[cfg(miri)]
+    {
+        let copy = buf.to_vec();
+        let _ = f32_gelu(&copy, buf);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn f32_sdpa(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    attn_mask: Option<(&[f32], usize)>,
+    out: &mut [f32],
+    scratch: &mut [f32],
+    seq_q: usize,
+    seq_k: usize,
+    head_dim: usize,
+    scale: f32,
+) -> Result<(), KernelError> {
+    let q_len = seq_q
+        .checked_mul(head_dim)
+        .ok_or(KernelError::InvalidLength("seq_q*hd overflow"))?;
+    let k_len = seq_k
+        .checked_mul(head_dim)
+        .ok_or(KernelError::InvalidLength("seq_k*hd overflow"))?;
+    let s_len = seq_q
+        .checked_mul(seq_k)
+        .ok_or(KernelError::InvalidLength("seq_q*seq_k overflow"))?;
+    if q.len() < q_len
+        || k.len() < k_len
+        || v.len() < k_len
+        || out.len() < q_len
+        || scratch.len() < s_len
+    {
+        return Err(KernelError::BufferTooSmall("sdpa buffer too small"));
+    }
+    let (mask_ptr, mask_stride) = if let Some((m, stride)) = attn_mask {
+        let needed = if seq_q == 0 || seq_k == 0 {
+            0
+        } else {
+            (seq_q - 1)
+                .checked_mul(stride)
+                .and_then(|x| x.checked_add(seq_k))
+                .ok_or(KernelError::InvalidLength("mask stride overflow"))?
+        };
+        if m.len() < needed {
+            return Err(KernelError::BufferTooSmall("attn_mask too small"));
+        }
+        (m.as_ptr(), stride)
+    } else {
+        (std::ptr::null(), 0)
+    };
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: All tensor, mask, out, and scratch lengths were checked above.
+        unsafe {
+            ffi::kr_f32_sdpa(
+                q.as_ptr(),
+                k.as_ptr(),
+                v.as_ptr(),
+                mask_ptr,
+                mask_stride,
+                out.as_mut_ptr(),
+                scratch.as_mut_ptr(),
+                seq_q,
+                seq_k,
+                head_dim,
+                scale,
+            )
+        };
+    }
+    #[cfg(miri)]
+    {
+        let _ = (mask_ptr, mask_stride);
+        if seq_q > 0 && head_dim > 0 {
+            if seq_k == 0 {
+                out[..q_len].fill(0.0);
+                return Ok(());
+            }
+            f32_matmul_nt(q, k, scratch, seq_q, seq_k, head_dim)?;
+            for i in 0..seq_q {
+                for j in 0..seq_k {
+                    let mval = attn_mask.map_or(0.0, |(m, st)| m[i * st + j]);
+                    scratch[i * seq_k + j] = scratch[i * seq_k + j] * scale + mval;
+                }
+            }
+            f32_softmax_inplace(scratch, seq_q, seq_k)?;
+            f32_matmul(scratch, v, out, seq_q, head_dim, seq_k)?;
+        }
+    }
+    Ok(())
 }

@@ -188,6 +188,55 @@ int main(void) {
         (void)fs;
     }
 
+    /* Tensor runtime microbenchmarks (KR-M01) */
+    {
+        size_t m = 16, n = 384, k = 384;
+        float *a_f = (float *)malloc(m * k * sizeof(float));
+        float *b_f = (float *)malloc(n * k * sizeof(float));
+        float *c_f = (float *)malloc(m * n * sizeof(float));
+        int8_t *a_i8 = (int8_t *)malloc(m * k);
+        int8_t *b_i8 = (int8_t *)malloc(n * k);
+        float *a_sc = (float *)malloc(m * sizeof(float));
+        float *b_sc = (float *)malloc(n * sizeof(float));
+        for (size_t i = 0; i < m * k; i++) { a_f[i] = 0.1f; a_i8[i] = (int8_t)((i % 120) - 60); }
+        for (size_t i = 0; i < n * k; i++) { b_f[i] = 0.1f; b_i8[i] = (int8_t)((i % 120) - 60); }
+        for (size_t i = 0; i < m; i++) a_sc[i] = 0.01f;
+        for (size_t i = 0; i < n; i++) b_sc[i] = 0.01f;
+
+        size_t treps = 200;
+        kr_f32_matmul_nt(a_f, b_f, c_f, m, n, k);
+        uint64_t t0 = now_ns(), c0 = rdtsc_now();
+        for (size_t r = 0; r < treps; r++) kr_f32_matmul_nt(a_f, b_f, c_f, m, n, k);
+        uint64_t dt = now_ns() - t0, dc = rdtsc_now() - c0;
+        double fbytes = (double)(m * k + n * k + m * n) * sizeof(float) * (double)treps;
+        print_row("f32_matmul_nt_16x384", (m * k + n * k) * sizeof(float), fbytes / (double)dt, (double)dc / ((double)m * n * k * treps), 0);
+
+        kr_i8_matmul_q(a_i8, a_sc, b_i8, b_sc, NULL, c_f, m, n, k);
+        t0 = now_ns(); c0 = rdtsc_now();
+        for (size_t r = 0; r < treps; r++) kr_i8_matmul_q(a_i8, a_sc, b_i8, b_sc, NULL, c_f, m, n, k);
+        dt = now_ns() - t0; dc = rdtsc_now() - c0;
+        double ibytes = (double)(m * k + n * k) * (double)treps;
+        print_row("i8_matmul_q_16x384", m * k + n * k, ibytes / (double)dt, (double)dc / ((double)m * n * k * treps), 0);
+
+        t0 = now_ns(); c0 = rdtsc_now();
+        for (size_t r = 0; r < treps * 10; r++) kr_f32_layernorm(a_f, b_sc, NULL, c_f, m, k, 1e-12f);
+        dt = now_ns() - t0; dc = rdtsc_now() - c0;
+        print_row("f32_layernorm_16x384", m * k * sizeof(float), (double)(m * k * sizeof(float) * 2 * treps * 10) / (double)dt, (double)dc / ((double)m * k * treps * 10), 0);
+
+        t0 = now_ns(); c0 = rdtsc_now();
+        for (size_t r = 0; r < treps * 10; r++) kr_f32_softmax(a_f, c_f, m, k);
+        dt = now_ns() - t0; dc = rdtsc_now() - c0;
+        print_row("f32_softmax_16x384", m * k * sizeof(float), (double)(m * k * sizeof(float) * 2 * treps * 10) / (double)dt, (double)dc / ((double)m * k * treps * 10), 0);
+
+        t0 = now_ns(); c0 = rdtsc_now();
+        for (size_t r = 0; r < treps * 10; r++) kr_f32_gelu(a_f, c_f, m * k);
+        dt = now_ns() - t0; dc = rdtsc_now() - c0;
+        print_row("f32_gelu_16x384", m * k * sizeof(float), (double)(m * k * sizeof(float) * 2 * treps * 10) / (double)dt, (double)dc / ((double)m * k * treps * 10), 0);
+
+        free(a_f); free(b_f); free(c_f);
+        free(a_i8); free(b_i8); free(a_sc); free(b_sc);
+    }
+
     printf("\n  ]\n}\n");
     free(buf_a); free(buf_b); free(buf_c);
     return 0;

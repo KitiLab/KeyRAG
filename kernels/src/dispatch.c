@@ -52,6 +52,15 @@ static void (*fn_bitmap_andnot)(uint64_t * restrict, const uint64_t * restrict, 
 static uint64_t (*fn_bitmap_popcount)(const uint64_t * restrict, size_t) = kr_bitmap_popcount_ref;
 static size_t (*fn_bitmap_iterate)(const uint64_t * restrict, size_t, uint32_t * restrict, size_t) = kr_bitmap_iterate_ref;
 static uint32_t (*fn_crc32c)(uint32_t, const uint8_t *, size_t) = kr_crc32c_ref;
+static void (*fn_f32_matmul)(const float * restrict, const float * restrict, float * restrict, size_t, size_t, size_t) = kr_f32_matmul_ref;
+static void (*fn_f32_matmul_nt)(const float * restrict, const float * restrict, float * restrict, size_t, size_t, size_t) = kr_f32_matmul_nt_ref;
+static void (*fn_i8_matmul_i32)(const int8_t * restrict, const int8_t * restrict, int32_t * restrict, size_t, size_t, size_t) = kr_i8_matmul_i32_ref;
+static void (*fn_i8_matmul_q)(const int8_t * restrict, const float * restrict, const int8_t * restrict, const float * restrict, const float * restrict, float * restrict, size_t, size_t, size_t) = kr_i8_matmul_q_ref;
+static void (*fn_quantize_i8_rows)(const float * restrict, size_t, size_t, int8_t * restrict, float * restrict) = kr_quantize_i8_rows_ref;
+static void (*fn_f32_layernorm)(const float * restrict, const float * restrict, const float * restrict, float * restrict, size_t, size_t, float) = kr_f32_layernorm_ref;
+static void (*fn_f32_softmax)(const float * restrict, float * restrict, size_t, size_t) = kr_f32_softmax_ref;
+static void (*fn_f32_gelu)(const float * restrict, float * restrict, size_t) = kr_f32_gelu_ref;
+static void (*fn_f32_sdpa)(const float * restrict, const float * restrict, const float * restrict, const float * restrict, size_t, float * restrict, float * restrict, size_t, size_t, size_t, float) = kr_f32_sdpa_ref;
 
 void kr_kernels_init(void) {
 #if defined(__APPLE__) && defined(__x86_64__)
@@ -93,6 +102,15 @@ void kr_kernels_init(void) {
         fn_bitmap_andnot = kr_bitmap_andnot_avx2;
         fn_bitmap_popcount = kr_bitmap_popcount_avx2;
         fn_bitmap_iterate = kr_bitmap_iterate_avx2;
+        fn_f32_matmul = kr_f32_matmul_avx2;
+        fn_f32_matmul_nt = kr_f32_matmul_nt_avx2;
+        fn_i8_matmul_i32 = kr_i8_matmul_i32_avx2;
+        fn_i8_matmul_q = kr_i8_matmul_q_avx2;
+        fn_quantize_i8_rows = kr_quantize_i8_rows_avx2;
+        fn_f32_layernorm = kr_f32_layernorm_avx2;
+        fn_f32_softmax = kr_f32_softmax_avx2;
+        fn_f32_gelu = kr_f32_gelu_avx2;
+        fn_f32_sdpa = kr_f32_sdpa_avx2;
     } else {
         g_active_isa = KR_ISA_SCALAR;
         fn_i8_dot_batch = kr_i8_dot_batch_ref;
@@ -113,6 +131,15 @@ void kr_kernels_init(void) {
         fn_bitmap_andnot = kr_bitmap_andnot_ref;
         fn_bitmap_popcount = kr_bitmap_popcount_ref;
         fn_bitmap_iterate = kr_bitmap_iterate_ref;
+        fn_f32_matmul = kr_f32_matmul_ref;
+        fn_f32_matmul_nt = kr_f32_matmul_nt_ref;
+        fn_i8_matmul_i32 = kr_i8_matmul_i32_ref;
+        fn_i8_matmul_q = kr_i8_matmul_q_ref;
+        fn_quantize_i8_rows = kr_quantize_i8_rows_ref;
+        fn_f32_layernorm = kr_f32_layernorm_ref;
+        fn_f32_softmax = kr_f32_softmax_ref;
+        fn_f32_gelu = kr_f32_gelu_ref;
+        fn_f32_sdpa = kr_f32_sdpa_ref;
     }
     fn_crc32c = use_sse42 ? kr_crc32c_sse42 : kr_crc32c_ref;
 }
@@ -156,3 +183,12 @@ void kr_bitmap_andnot(uint64_t * restrict dst, const uint64_t * restrict a, cons
 uint64_t kr_bitmap_popcount(const uint64_t * restrict a, size_t n_words) { return fn_bitmap_popcount(a, n_words); }
 size_t kr_bitmap_iterate(const uint64_t * restrict a, size_t n_words, uint32_t * restrict out_ids, size_t max_ids) { return fn_bitmap_iterate(a, n_words, out_ids, max_ids); }
 uint32_t kr_crc32c(uint32_t init_crc, const uint8_t * data, size_t len) { return fn_crc32c(init_crc, data, len); }
+void kr_f32_matmul(const float * restrict a, const float * restrict b, float * restrict c, size_t m, size_t n, size_t k) { fn_f32_matmul(a, b, c, m, n, k); }
+void kr_f32_matmul_nt(const float * restrict a, const float * restrict b_t, float * restrict c, size_t m, size_t n, size_t k) { fn_f32_matmul_nt(a, b_t, c, m, n, k); }
+void kr_i8_matmul_i32(const int8_t * restrict a, const int8_t * restrict b_t, int32_t * restrict c, size_t m, size_t n, size_t k) { fn_i8_matmul_i32(a, b_t, c, m, n, k); }
+void kr_i8_matmul_q(const int8_t * restrict a, const float * restrict a_scales, const int8_t * restrict b_t, const float * restrict b_scales, const float * restrict bias, float * restrict c, size_t m, size_t n, size_t k) { fn_i8_matmul_q(a, a_scales, b_t, b_scales, bias, c, m, n, k); }
+void kr_quantize_i8_rows(const float * restrict src, size_t rows, size_t dim, int8_t * restrict dst, float * restrict out_scales) { fn_quantize_i8_rows(src, rows, dim, dst, out_scales); }
+void kr_f32_layernorm(const float * restrict x, const float * restrict gamma, const float * restrict beta, float * restrict out, size_t rows, size_t dim, float eps) { fn_f32_layernorm(x, gamma, beta, out, rows, dim, eps); }
+void kr_f32_softmax(const float * restrict x, float * restrict out, size_t rows, size_t cols) { fn_f32_softmax(x, out, rows, cols); }
+void kr_f32_gelu(const float * restrict x, float * restrict out, size_t len) { fn_f32_gelu(x, out, len); }
+void kr_f32_sdpa(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale) { fn_f32_sdpa(q, k, v, attn_mask, mask_stride, out, scratch, seq_q, seq_k, head_dim, scale); }

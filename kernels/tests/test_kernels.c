@@ -388,7 +388,185 @@ int main(void) {
         free(rbuf);
     }
 
+    /* 6. Tensor runtime kernels (KR-M01): edge cases + 1M randomized differential cases */
+    {
+        /* Edge cases: extreme softmax (-inf, huge), 0/1 dims, attention mask, in-place */
+        float sm_in[4] = {-INFINITY, -INFINITY, -INFINITY, -INFINITY};
+        float sm_out_r[4], sm_out_a[4];
+        kr_f32_softmax_ref(sm_in, sm_out_r, 1, 4);
+        kr_f32_softmax_avx2(sm_in, sm_out_a, 1, 4);
+        for (int i = 0; i < 4; i++) {
+            CHECK(sm_out_r[i] == 0.0f && sm_out_a[i] == 0.0f);
+        }
+
+        float sm_ext[9] = {1e30f, 1e30f - 10.0f, -1e30f, -1000.0f, -1000.0f, -999.0f, 0.0f, 1.0f, 2.0f};
+        float sm_er[9], sm_ea[9];
+        kr_f32_softmax_ref(sm_ext, sm_er, 3, 3);
+        kr_f32_softmax_avx2(sm_ext, sm_ea, 3, 3);
+        for (int i = 0; i < 9; i++) {
+            CHECK(isfinite(sm_er[i]) && isfinite(sm_ea[i]));
+            CHECK(fabsf(sm_er[i] - sm_ea[i]) <= 1e-5f);
+        }
+
+        /* Zero/one dimensions */
+        float dummy_f[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+        int8_t dummy_i8[4] = {1, -1, 2, -2};
+        int32_t dummy_i32[4] = {99, 99, 99, 99};
+        kr_f32_matmul_ref(dummy_f, dummy_f, dummy_f, 0, 2, 2);
+        kr_f32_matmul_avx2(dummy_f, dummy_f, dummy_f, 0, 2, 2);
+        kr_f32_matmul_nt_ref(dummy_f, dummy_f, dummy_f, 2, 0, 2);
+        kr_f32_matmul_nt_avx2(dummy_f, dummy_f, dummy_f, 2, 0, 2);
+        kr_i8_matmul_i32_ref(dummy_i8, dummy_i8, dummy_i32, 2, 2, 0);
+        CHECK(dummy_i32[0] == 0 && dummy_i32[3] == 0);
+        dummy_i32[0] = 99; dummy_i32[3] = 99;
+        kr_i8_matmul_i32_avx2(dummy_i8, dummy_i8, dummy_i32, 2, 2, 0);
+        CHECK(dummy_i32[0] == 0 && dummy_i32[3] == 0);
+        kr_f32_layernorm_ref(dummy_f, NULL, NULL, dummy_f, 0, 4, 1e-12f);
+        kr_f32_layernorm_avx2(dummy_f, NULL, NULL, dummy_f, 0, 4, 1e-12f);
+        kr_f32_gelu_ref(dummy_f, dummy_f, 0);
+        kr_f32_gelu_avx2(dummy_f, dummy_f, 0);
+
+        /* SDPA with 1D padding mask */
+        float q_sdpa[12] = {1.0f, 0.0f, 0.5f, -0.5f, 0.2f, 0.8f, -0.3f, 0.1f, 0.0f, 1.0f, -0.5f, 0.5f};
+        float k_sdpa[12] = {0.5f, 0.5f, 0.1f, 0.2f, -0.4f, 0.6f, 0.7f, -0.2f, 0.3f, -0.3f, 0.8f, 0.1f};
+        float v_sdpa[12] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f, 12.0f};
+        float mask_1d[3] = {0.0f, 0.0f, -1e9f};
+        float out_sr[12], out_sa[12], scr_r[9], scr_a[9];
+        kr_f32_sdpa_ref(q_sdpa, k_sdpa, v_sdpa, mask_1d, 0, out_sr, scr_r, 3, 3, 4, 0.5f);
+        kr_f32_sdpa_avx2(q_sdpa, k_sdpa, v_sdpa, mask_1d, 0, out_sa, scr_a, 3, 3, 4, 0.5f);
+        for (int i = 0; i < 12; i++) {
+            CHECK(fabsf(out_sr[i] - out_sa[i]) <= 1e-4f);
+        }
+        /* Masked column 2 must contribute ~0 */
+        CHECK(fabsf(scr_r[2]) < 1e-6f && fabsf(scr_r[5]) < 1e-6f && fabsf(scr_r[8]) < 1e-6f);
+        kat_count++;
+
+        /* Randomized 1M cases per tensor kernel (with guarded unaligned buffers) */
+        for (size_t c = 0; c < per_kernel; c++) {
+            size_t m = 1 + (c % 3);
+            size_t n = 1 + ((c >> 2) % 11);
+            size_t k = (c < 10) ? (c + 1) : (1 + ((c * 7) % 67));
+            size_t mis_a = xr_range(16) * 4;
+            size_t mis_b = xr_range(16);
+
+            uint8_t *ra, *rb, *rc1, *rc2;
+            float *fa = (float *)alloc_guarded(m * k * sizeof(float), mis_a, &ra);
+            float *fb = (float *)alloc_guarded(k * n * sizeof(float), mis_a, &rb);
+            float *fc_r = (float *)alloc_guarded(m * n * sizeof(float), mis_a, &rc1);
+            float *fc_a = (float *)alloc_guarded(m * n * sizeof(float), mis_a, &rc2);
+            for (size_t i = 0; i < m * k; i++) fa[i] = ((float)(int32_t)(xr64() % 201) - 100.0f) * 0.01f;
+            for (size_t i = 0; i < k * n; i++) fb[i] = ((float)(int32_t)(xr64() % 201) - 100.0f) * 0.01f;
+
+            kr_f32_matmul_ref(fa, fb, fc_r, m, n, k);
+            kr_f32_matmul_avx2(fa, fb, fc_a, m, n, k);
+            for (size_t i = 0; i < m * n; i++) {
+                float diff = fabsf(fc_r[i] - fc_a[i]);
+                float tol = 1e-4f + 1e-4f * fabsf(fc_r[i]);
+                CHECK(diff <= tol);
+            }
+
+            kr_f32_matmul_nt_ref(fa, fb, fc_r, m, n, k);
+            kr_f32_matmul_nt_avx2(fa, fb, fc_a, m, n, k);
+            for (size_t i = 0; i < m * n; i++) {
+                float diff = fabsf(fc_r[i] - fc_a[i]);
+                float tol = 1e-4f + 1e-4f * fabsf(fc_r[i]);
+                CHECK(diff <= tol);
+            }
+
+            /* quantize_i8_rows + i8_matmul_i32 + i8_matmul_q */
+            uint8_t *ri8a, *ri8b, *rqr;
+            int8_t *i8a = (int8_t *)alloc_guarded(m * k, mis_b, &ri8a);
+            int8_t *i8b = (int8_t *)alloc_guarded(n * k, mis_b, &ri8b);
+            int8_t *i8a_avx = (int8_t *)alloc_guarded(m * k, mis_b, &rqr);
+            float sa_r[3], sa_a[3], sb[11], bias[11];
+            kr_quantize_i8_rows_ref(fa, m, k, i8a, sa_r);
+            kr_quantize_i8_rows_avx2(fa, m, k, i8a_avx, sa_a);
+            for (size_t i = 0; i < m; i++) CHECK(fabsf(sa_r[i] - sa_a[i]) <= 1e-6f);
+            for (size_t i = 0; i < m * k; i++) {
+                CHECK(i8a[i] >= -127 && i8a[i] <= 127);
+                CHECK(i8a[i] == i8a_avx[i]);
+            }
+            for (size_t i = 0; i < n * k; i++) {
+                int8_t v = (int8_t)((int32_t)(xr64() % 255) - 127);
+                i8b[i] = v;
+            }
+            for (size_t j = 0; j < n; j++) {
+                sb[j] = 0.01f * (float)(1 + (j % 5));
+                bias[j] = ((float)(int32_t)(xr64() % 21) - 10.0f) * 0.1f;
+            }
+
+            int32_t i32_r[33], i32_a[33];
+            kr_i8_matmul_i32_ref(i8a, i8b, i32_r, m, n, k);
+            kr_i8_matmul_i32_avx2(i8a, i8b, i32_a, m, n, k);
+            CHECK(memcmp(i32_r, i32_a, m * n * sizeof(int32_t)) == 0);
+
+            kr_i8_matmul_q_ref(i8a, sa_r, i8b, sb, bias, fc_r, m, n, k);
+            kr_i8_matmul_q_avx2(i8a, sa_r, i8b, sb, bias, fc_a, m, n, k);
+            for (size_t i = 0; i < m * n; i++) {
+                float diff = fabsf(fc_r[i] - fc_a[i]);
+                float tol = 1e-4f + 1e-4f * fabsf(fc_r[i]);
+                CHECK(diff <= tol);
+            }
+
+            /* layernorm, softmax, gelu on fa (size m*k) */
+            uint8_t *rlr, *rla;
+            float *fl_r = (float *)alloc_guarded(m * k * sizeof(float), mis_a, &rlr);
+            float *fl_a = (float *)alloc_guarded(m * k * sizeof(float), mis_a, &rla);
+            float *gamma = fb; /* length >= k since n >= 1 */
+            kr_f32_layernorm_ref(fa, gamma, NULL, fl_r, m, k, 1e-12f);
+            kr_f32_layernorm_avx2(fa, gamma, NULL, fl_a, m, k, 1e-12f);
+            for (size_t i = 0; i < m * k; i++) {
+                float diff = fabsf(fl_r[i] - fl_a[i]);
+                float tol = 1e-5f + 1e-4f * fabsf(fl_r[i]);
+                CHECK(diff <= tol);
+            }
+
+            kr_f32_softmax_ref(fa, fl_r, m, k);
+            kr_f32_softmax_avx2(fa, fl_a, m, k);
+            for (size_t i = 0; i < m * k; i++) {
+                float diff = fabsf(fl_r[i] - fl_a[i]);
+                CHECK(diff <= 1e-5f + 1e-4f * fabsf(fl_r[i]));
+            }
+
+            kr_f32_gelu_ref(fa, fl_r, m * k);
+            kr_f32_gelu_avx2(fa, fl_a, m * k);
+            for (size_t i = 0; i < m * k; i++) {
+                float diff = fabsf(fl_r[i] - fl_a[i]);
+                CHECK(diff <= 1e-5f + 1e-4f * fabsf(fl_r[i]));
+            }
+            check_guards(rlr, m * k * sizeof(float), mis_a, "fl_r");
+            check_guards(rla, m * k * sizeof(float), mis_a, "fl_a");
+            free(rlr); free(rla);
+
+            /* SDPA on tiny seq */
+            size_t sq = 1 + (c % 4);
+            size_t sk = 1 + ((c >> 2) % 4);
+            size_t hd = 1 + ((c >> 4) % 19);
+            float q_s[4 * 19], k_s[4 * 19], v_s[4 * 19], o_sr[4 * 19], o_sa[4 * 19], sc1[16], sc2[16];
+            for (size_t i = 0; i < sq * hd; i++) q_s[i] = ((float)(int32_t)(xr64() % 201) - 100.0f) * 0.01f;
+            for (size_t i = 0; i < sk * hd; i++) {
+                k_s[i] = ((float)(int32_t)(xr64() % 201) - 100.0f) * 0.01f;
+                v_s[i] = ((float)(int32_t)(xr64() % 201) - 100.0f) * 0.01f;
+            }
+            kr_f32_sdpa_ref(q_s, k_s, v_s, NULL, 0, o_sr, sc1, sq, sk, hd, 1.0f / sqrtf((float)hd));
+            kr_f32_sdpa_avx2(q_s, k_s, v_s, NULL, 0, o_sa, sc2, sq, sk, hd, 1.0f / sqrtf((float)hd));
+            for (size_t i = 0; i < sq * hd; i++) {
+                CHECK(fabsf(o_sr[i] - o_sa[i]) <= 1e-4f + 1e-4f * fabsf(o_sr[i]));
+            }
+
+            check_guards(ra, m * k * sizeof(float), mis_a, "matmul_a");
+            check_guards(rb, k * n * sizeof(float), mis_a, "matmul_b");
+            check_guards(rc1, m * n * sizeof(float), mis_a, "matmul_cr");
+            check_guards(rc2, m * n * sizeof(float), mis_a, "matmul_ca");
+            check_guards(ri8a, m * k, mis_b, "i8a");
+            check_guards(ri8b, n * k, mis_b, "i8b");
+            check_guards(rqr, m * k, mis_b, "i8a_avx");
+            free(ra); free(rb); free(rc1); free(rc2);
+            free(ri8a); free(ri8b); free(rqr);
+        }
+    }
+
     printf("PASS kat=%zu per_kernel=%zu total_diff=%zu dense_s=%.2f elapsed_s=%.2f\n",
-           kat_count, per_kernel, per_kernel * 11, t_dense, now_s() - t_start);
+           kat_count, per_kernel, per_kernel * 19, t_dense, now_s() - t_start);
     return 0;
 }
