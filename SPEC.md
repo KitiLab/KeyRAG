@@ -24,6 +24,8 @@ Implements Master Plan v0.1. Version 0.1, 1 December 2026. Organization: KitiLab
 | OS | Fedora Linux 45, kernel 7.3.4 |
 | Profile name | KR-HW-1 (development reference profile) |
 
+> **Environment note:** The table above records the historical Fedora Linux `KR-HW-1` reference environment used for Phase 0 and Phase 1 measurements. Current local development on Intel `x86_64` macOS Tahoe is documented in [docs/MACOS.md](docs/MACOS.md); macOS timings are development references only.
+
 ### 2.1 What this hardware means for the design
 
 - **ISA baseline is x86-64-v3 (AVX2, FMA, BMI2).** Every kernel has a scalar fallback and an AVX2 path, selected at startup by CPU feature detection. AVX-512 and ARM NEON are later optional backends, never assumptions. Without VNNI, int8 dot products use the multiply-add instruction pairs (maddubs and madd), which the kernel spec must account for.
@@ -44,12 +46,12 @@ Implements Master Plan v0.1. Version 0.1, 1 December 2026. Organization: KitiLab
 ## 3. Organization, repositories, and workflow
 
 - GitHub organization: KitiLab. KeyRAG is one of its flagship projects. Account in use: tanhank, authenticated through gh with repo, workflow, and read:org scopes.
-- Primary repository: KitiLab/KeyRAG, created private. The benchmark lives in bench/ inside it, kept strictly separable, and is extracted to KitiLab/KeyRAG-Bench in Phase 4 (earlier if it simplifies third-party use).
-- Local path: /home/tan/Projects/KeyRAG.
+- Primary repository: KitiLab/KeyRAG (public per [ADR-0003](docs/decisions/0003-repo-visibility.md)). The benchmark lives in bench/ inside it, kept strictly separable, and is extracted to KitiLab/KeyRAG-Bench in Phase 4 (earlier if it simplifies third-party use).
+- Local path: `/home/tan/Projects/KeyRAG` (Linux reference) / `~/Projects/KeyRAG` (macOS development, see [docs/MACOS.md](docs/MACOS.md)).
 - Branches: main is the only long-lived branch. Work happens on branches named phaseN/brief-NNN-short-name. After the scaffold commit, nothing is pushed to main directly.
 - Commits follow Conventional Commits. One milestone (brief) per pull request.
-- CI is GitHub Actions. If the organization's plan does not allow branch protection on private repositories, the same rule is enforced by required-check conventions and local pre-push hooks until the repo is public.
-- License: undecided (D-005). Until decided, all rights reserved.
+- CI is GitHub Actions. All pull requests into `main` must pass the `ci-ok` gate (see [docs/CI.md](docs/CI.md)).
+- License: Apache-2.0 for code (`LICENSE`, `NOTICE`), CC BY 4.0 for documentation, specifications, and published benchmark results per [ADR-0002](docs/decisions/0002-license.md).
 
 ## 4. System overview
 
@@ -343,7 +345,7 @@ Conventions:
 | D-003 | Dependency policy | Accepted: zero crates.io dependencies in the engine workspace (see docs/decisions/0001-dependency-policy.md) |
 | D-004 | Hardware target | Resolved: KR-HW-1, x86-64-v3 baseline with scalar fallback |
 | D-005 | License and governance of engine and benchmark | Accepted: Apache-2.0 code, CC BY 4.0 docs/specs/results (see docs/decisions/0002-license.md) |
-| D-006 | Dense search structure: flat with binary prefilter, IVF, or graph | Open, settled by Brief 106 measurements |
+| D-006 | Dense search structure: flat with binary prefilter, IVF, or graph | Accepted: HNSW (`M=32`, `ef_construction=200`, `ef_search=64`) in `SEC_HNSW` (see `docs/decisions/0006-dense-structure.md` and `docs/decisions/0008-dense-structure-rule.md`) |
 | D-007 | Benchmark harness language | Resolved: Python 3 stdlib core with subprocess adapter protocol (see docs/decisions/0005-bench-harness-language.md) |
 | D-008 | Compute for model training and distillation (no GPU on KR-HW-1) | Open. Options: convert and quantize existing open small models, rent GPU time for fine-tuning |
 | D-009 | Official leaderboard hardware profile | Open |
