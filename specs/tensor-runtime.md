@@ -96,10 +96,10 @@ Quantizes each row `src[r * dim .. (r + 1) * dim]` into `dst[r * dim .. (r + 1) 
 
 ```c
 void kr_f32_layernorm(
-    const float * restrict x,
+    const float * x,
     const float * restrict gamma,
     const float * restrict beta,
-    float * restrict out,
+    float * out,
     size_t rows,
     size_t dim,
     float eps
@@ -116,8 +116,8 @@ For each row `r in 0..rows`:
 
 ```c
 void kr_f32_softmax(
-    const float * restrict x,
-    float * restrict out,
+    const float * x,
+    float * out,
     size_t rows,
     size_t cols
 );
@@ -132,8 +132,8 @@ For each row `r in 0..rows`:
 
 ```c
 void kr_f32_gelu(
-    const float * restrict x,
-    float * restrict out,
+    const float * x,
+    float * out,
     size_t len
 );
 ```

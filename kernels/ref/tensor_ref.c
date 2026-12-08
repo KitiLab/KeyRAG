@@ -146,10 +146,10 @@ void kr_quantize_i8_rows_ref(
 }
 
 void kr_f32_layernorm_ref(
-    const float * restrict x,
+    const float * x,
     const float * restrict gamma,
     const float * restrict beta,
-    float * restrict out,
+    float * out,
     size_t rows,
     size_t dim,
     float eps
@@ -180,8 +180,8 @@ void kr_f32_layernorm_ref(
 }
 
 void kr_f32_softmax_ref(
-    const float * restrict x,
-    float * restrict out,
+    const float * x,
+    float * out,
     size_t rows,
     size_t cols
 ) {
@@ -212,8 +212,8 @@ void kr_f32_softmax_ref(
 }
 
 void kr_f32_gelu_ref(
-    const float * restrict x,
-    float * restrict out,
+    const float * x,
+    float * out,
     size_t len
 ) {
     const float inv_sqrt2 = 0.70710678118654752440f;
