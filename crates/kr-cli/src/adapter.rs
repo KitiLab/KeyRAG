@@ -16,6 +16,7 @@ use kr_index::embedding_cache::load_embedding_cache;
 use kr_index::lexical::{SEC_DICT, SEC_POSTINGS, SEC_TERM_META};
 use kr_ingest::json::{to_json_string, JsonValue};
 use kr_models::static_embedder::{StaticEmbedScratch, StaticEmbedder};
+use kr_models::{SmallTransformerEncoder, TransformerScratch};
 
 use crate::args::Args;
 use crate::CliError;
@@ -31,6 +32,7 @@ pub const RUN_NAME: &str = "keyrag";
 enum VectorSourceKind {
     BgeCache,
     Static,
+    Transformer,
     Cache,
     None,
 }
@@ -48,6 +50,8 @@ struct AdapterConfig {
     cache_root: String,
     cache_dir: Option<String>,
     static_model: String,
+    transformer_model: Option<String>,
+    embed_in_timer: bool,
     dimension: usize,
     dense: DenseKind,
     hnsw_ef: usize,
@@ -64,6 +68,8 @@ impl Default for AdapterConfig {
             cache_root: "bench/baselines/.cache/embeddings".to_string(),
             cache_dir: None,
             static_model: "models/static-bge-small-v1.krm".to_string(),
+            transformer_model: None,
+            embed_in_timer: true,
             dimension: 384,
             dense: DenseKind::Hnsw,
             hnsw_ef: 64,
@@ -87,6 +93,8 @@ struct AdapterState {
     query_vectors: HashMap<String, Vec<f32>>,
     /// Loaded static embedder (when vectors = static).
     static_embedder: Option<StaticEmbedder>,
+    /// Loaded transformer encoder (when vectors = transformer).
+    transformer_encoder: Option<SmallTransformerEncoder>,
 }
 
 /// Builds a response object.
@@ -233,6 +241,7 @@ fn apply_config(cfg: &mut AdapterConfig, value: &JsonValue) -> Result<(), CliErr
         cfg.vectors = match vec_kind {
             "bge-cache" => VectorSourceKind::BgeCache,
             "static" => VectorSourceKind::Static,
+            "transformer" => VectorSourceKind::Transformer,
             "cache" => VectorSourceKind::Cache,
             "none" => VectorSourceKind::None,
             other => return Err(CliError::Data(format!("unknown config.vectors '{other}'"))),
@@ -260,6 +269,24 @@ fn apply_config(cfg: &mut AdapterConfig, value: &JsonValue) -> Result<(), CliErr
             .as_str()
             .ok_or_else(|| CliError::Data("config.static_model must be a string".to_string()))?
             .to_string();
+    }
+    if let Some(v) = value.get("transformer_model") {
+        if matches!(v, JsonValue::Null) {
+            cfg.transformer_model = None;
+        } else {
+            cfg.transformer_model = Some(
+                v.as_str()
+                    .ok_or_else(|| {
+                        CliError::Data("config.transformer_model must be a string".to_string())
+                    })?
+                    .to_string(),
+            );
+        }
+    }
+    if let Some(v) = value.get("embed_in_timer") {
+        cfg.embed_in_timer = v
+            .as_bool()
+            .ok_or_else(|| CliError::Data("config.embed_in_timer must be a boolean".to_string()))?;
     }
     if let Some(v) = value.get("dimension") {
         let dim = v
@@ -622,6 +649,29 @@ fn handle(
                         }
                         state.static_embedder = Some(embedder);
                     }
+                    VectorSourceKind::Transformer => {
+                        let raw_path = cfg.transformer_model.as_deref().ok_or_else(|| {
+                            CliError::Data(
+                                "config.vectors='transformer' requires config.transformer_model"
+                                    .to_string(),
+                            )
+                        })?;
+                        let model_path = resolve_repo_path(raw_path);
+                        let encoder = SmallTransformerEncoder::open(&model_path).map_err(|e| {
+                            CliError::Data(format!(
+                                "cannot open transformer model {}: {e}",
+                                model_path.display()
+                            ))
+                        })?;
+                        if encoder.dim() != cfg.dimension {
+                            return Err(CliError::Data(format!(
+                                "transformer model dimension {} != config.dimension {}",
+                                encoder.dim(),
+                                cfg.dimension
+                            )));
+                        }
+                        state.transformer_encoder = Some(encoder);
+                    }
                     VectorSourceKind::None => {}
                 }
             }
@@ -636,6 +686,8 @@ fn handle(
             };
             let index = IndexHandle::open_or_create(&index_dir, lcfg)?;
             let mut embed_scratch = StaticEmbedScratch::new(cfg.dimension);
+            let mut tx_scratch: Option<TransformerScratch> =
+                state.transformer_encoder.as_ref().map(|e| e.new_scratch());
             let mut vec_buf = vec![0.0f32; cfg.dimension];
 
             for doc in &docs {
@@ -644,6 +696,13 @@ fn handle(
                 } else if let Some(ref emb) = state.static_embedder {
                     emb.embed_f32(&doc.text, &mut embed_scratch, &mut vec_buf)
                         .map_err(|e| CliError::Runtime(format!("static embed failed: {e}")))?;
+                    Some(vec_buf.clone())
+                } else if let Some(ref tx) = state.transformer_encoder {
+                    let sc = tx_scratch
+                        .as_mut()
+                        .ok_or_else(|| CliError::Runtime("missing tx_scratch".to_string()))?;
+                    tx.encode_f32(&doc.text, sc, &mut vec_buf)
+                        .map_err(|e| CliError::Runtime(format!("transformer embed failed: {e}")))?;
                     Some(vec_buf.clone())
                 } else {
                     let v = doc_vecs.get(&doc.id).ok_or_else(|| {
@@ -695,22 +754,41 @@ fn handle(
 
             let need_vectors =
                 cfg.mode != SearchMode::Lexical && cfg.vectors != VectorSourceKind::None;
-            let preloaded_qvecs: Vec<Option<Vec<f32>>> =
-                if need_vectors && state.static_embedder.is_none() {
-                    queries
-                        .iter()
-                        .map(|(qid, _)| {
-                            state.query_vectors.get(qid).cloned().ok_or_else(|| {
-                                CliError::Data(format!("missing cached query vector for '{qid}'"))
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
-                        .into_iter()
-                        .map(Some)
-                        .collect()
+            let mut tx_scratch: Option<TransformerScratch> =
+                state.transformer_encoder.as_ref().map(|e| e.new_scratch());
+            let preloaded_qvecs: Vec<Option<Vec<f32>>> = if !need_vectors {
+                vec![None; queries.len()]
+            } else if let Some(ref tx) = state.transformer_encoder {
+                if !cfg.embed_in_timer {
+                    let sc = tx_scratch
+                        .as_mut()
+                        .ok_or_else(|| CliError::Runtime("missing tx_scratch".to_string()))?;
+                    let mut out = Vec::with_capacity(queries.len());
+                    for (_, qtext) in &queries {
+                        let mut qv = vec![0.0f32; cfg.dimension];
+                        tx.encode_f32(qtext, sc, &mut qv)
+                            .map_err(|e| CliError::Runtime(format!("tx embed failed: {e}")))?;
+                        out.push(Some(qv));
+                    }
+                    out
                 } else {
                     vec![None; queries.len()]
-                };
+                }
+            } else if state.static_embedder.is_none() {
+                queries
+                    .iter()
+                    .map(|(qid, _)| {
+                        state.query_vectors.get(qid).cloned().ok_or_else(|| {
+                            CliError::Data(format!("missing cached query vector for '{qid}'"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .map(Some)
+                    .collect()
+            } else {
+                vec![None; queries.len()]
+            };
 
             let mut latencies: Vec<u64> = Vec::with_capacity(timed * queries.len());
             let mut first_pass_ids: Vec<Vec<String>> = Vec::with_capacity(queries.len());
@@ -731,6 +809,17 @@ fn handle(
                         emb.embed_f32(qtext, &mut embed_scratch, &mut static_qvec)
                             .map_err(|e| CliError::Runtime(format!("static embed failed: {e}")))?;
                         Some(&static_qvec)
+                    } else if let Some(ref tx) = state.transformer_encoder {
+                        if cfg.embed_in_timer {
+                            let sc = tx_scratch.as_mut().ok_or_else(|| {
+                                CliError::Runtime("missing tx_scratch".to_string())
+                            })?;
+                            tx.encode_f32(qtext, sc, &mut static_qvec)
+                                .map_err(|e| CliError::Runtime(format!("tx embed failed: {e}")))?;
+                            Some(&static_qvec)
+                        } else {
+                            cached_vec
+                        }
                     } else {
                         cached_vec
                     };
