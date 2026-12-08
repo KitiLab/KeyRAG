@@ -97,6 +97,9 @@ impl WordPieceScratch {
 pub struct WordPieceTokenizer {
     vocab: HashMap<String, u32>,
     unk_id: u32,
+    cls_id: u32,
+    sep_id: u32,
+    pad_id: u32,
 }
 
 impl WordPieceTokenizer {
@@ -141,7 +144,16 @@ impl WordPieceTokenizer {
             vocab.insert(tok.to_owned(), i as u32);
         }
         let unk_id = vocab.get("[UNK]").copied().unwrap_or(100);
-        Ok(Self { vocab, unk_id })
+        let cls_id = vocab.get("[CLS]").copied().unwrap_or(101);
+        let sep_id = vocab.get("[SEP]").copied().unwrap_or(102);
+        let pad_id = vocab.get("[PAD]").copied().unwrap_or(0);
+        Ok(Self {
+            vocab,
+            unk_id,
+            cls_id,
+            sep_id,
+            pad_id,
+        })
     }
 
     pub fn from_vocab_lines(text: &str) -> Self {
@@ -150,11 +162,50 @@ impl WordPieceTokenizer {
             vocab.insert(line.to_owned(), i as u32);
         }
         let unk_id = vocab.get("[UNK]").copied().unwrap_or(100);
-        Self { vocab, unk_id }
+        let cls_id = vocab.get("[CLS]").copied().unwrap_or(101);
+        let sep_id = vocab.get("[SEP]").copied().unwrap_or(102);
+        let pad_id = vocab.get("[PAD]").copied().unwrap_or(0);
+        Self {
+            vocab,
+            unk_id,
+            cls_id,
+            sep_id,
+            pad_id,
+        }
     }
 
     pub fn unk_id(&self) -> u32 {
         self.unk_id
+    }
+
+    pub fn cls_id(&self) -> u32 {
+        self.cls_id
+    }
+
+    pub fn sep_id(&self) -> u32 {
+        self.sep_id
+    }
+
+    pub fn pad_id(&self) -> u32 {
+        self.pad_id
+    }
+
+    pub fn encode_with_cls_sep(
+        &self,
+        text: &str,
+        max_seq_len: usize,
+        scratch: &mut WordPieceScratch,
+        out_ids: &mut Vec<u32>,
+    ) {
+        self.tokenize_with_scratch(text, scratch, out_ids);
+        let max_tokens = max_seq_len.saturating_sub(2);
+        if out_ids.len() > max_tokens {
+            out_ids.truncate(max_tokens);
+        }
+        if max_seq_len >= 2 {
+            out_ids.insert(0, self.cls_id);
+            out_ids.push(self.sep_id);
+        }
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -177,7 +228,10 @@ impl WordPieceTokenizer {
 
         // 1. Clean text, pad CJK, lowercase, strip Latin accents, split punctuation with spaces
         for ch in text.chars() {
-            if ch == '\0' || ch == '\u{FFFD}' {
+            if ch == '\0'
+                || ch == '\u{FFFD}'
+                || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{FEFF}' | '\u{00AD}')
+            {
                 continue;
             }
             if ch.is_whitespace() || (ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r') {

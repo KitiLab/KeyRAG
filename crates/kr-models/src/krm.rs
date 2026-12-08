@@ -5,6 +5,7 @@ use kr_format::{crc32c, FormatError, Mmap};
 
 pub const KRM_MAGIC: [u8; 4] = *b"KRM1";
 pub const KRM_VERSION: u32 = 1;
+pub const KRM_VERSION_2: u32 = 2;
 pub const KRM_HEADER_SIZE: usize = 64;
 pub const KRM_ENTRY_SIZE: usize = 80;
 
@@ -41,6 +42,7 @@ pub struct TensorDesc {
 }
 
 pub struct KrmWriter {
+    version: u32,
     tensors: Vec<(String, DType, Vec<u32>, Vec<u8>)>,
 }
 
@@ -53,6 +55,14 @@ impl Default for KrmWriter {
 impl KrmWriter {
     pub fn new() -> Self {
         Self {
+            version: KRM_VERSION,
+            tensors: Vec::new(),
+        }
+    }
+
+    pub fn new_v2() -> Self {
+        Self {
+            version: KRM_VERSION_2,
             tensors: Vec::new(),
         }
     }
@@ -107,7 +117,7 @@ impl KrmWriter {
 
         let mut out = vec![0u8; cur_off];
         out[0..4].copy_from_slice(&KRM_MAGIC);
-        out[4..8].copy_from_slice(&KRM_VERSION.to_le_bytes());
+        out[4..8].copy_from_slice(&self.version.to_le_bytes());
         out[8..12].copy_from_slice(&count.to_le_bytes());
         let hcrc = crc32c(0, &out[0..12]);
         out[12..16].copy_from_slice(&hcrc.to_le_bytes());
@@ -157,6 +167,7 @@ impl KrmBacking {
 }
 
 pub struct KrmModel {
+    version: u32,
     backing: KrmBacking,
     tensors: Vec<TensorDesc>,
 }
@@ -206,7 +217,7 @@ impl KrmModel {
             return Err(FormatError::BadMagic);
         }
         let version = r_u32(b, 4)?;
-        if version != KRM_VERSION {
+        if version != KRM_VERSION && version != KRM_VERSION_2 {
             return Err(FormatError::UnsupportedVersion(version as u16));
         }
         let count = r_u32(b, 8)? as usize;
@@ -261,6 +272,34 @@ impl KrmModel {
                     "krm tensor out of bounds or unaligned",
                 ));
             }
+            let expected_elems = dims[..ndim as usize]
+                .iter()
+                .try_fold(1usize, |acc, &d| (d as usize).checked_mul(acc));
+            let expected_bytes = expected_elems.and_then(|n| match dtype {
+                DType::F32 => n.checked_mul(4),
+                DType::F16 => n.checked_mul(2),
+                DType::I8 => Some(n),
+                DType::Bytes => None,
+            });
+            if let Some(exp) = expected_bytes {
+                if l != exp {
+                    return Err(FormatError::SectionMalformed(
+                        "krm tensor byte length mismatch",
+                    ));
+                }
+            }
+            if tensors.iter().any(|t: &TensorDesc| t.name == name) {
+                return Err(FormatError::SectionMalformed("duplicate krm tensor name"));
+            }
+            if tensors.iter().any(|t: &TensorDesc| {
+                let ts = t.offset as usize;
+                let te = ts + (t.length as usize);
+                s < te && ts < e
+            }) {
+                return Err(FormatError::SectionMalformed(
+                    "overlapping krm tensor payloads",
+                ));
+            }
             tensors.push(TensorDesc {
                 name,
                 dtype,
@@ -272,7 +311,15 @@ impl KrmModel {
             });
         }
 
-        Ok(Self { backing, tensors })
+        Ok(Self {
+            version,
+            backing,
+            tensors,
+        })
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     pub fn verify_all(&self) -> Result<(), FormatError> {
