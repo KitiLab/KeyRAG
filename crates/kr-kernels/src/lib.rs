@@ -1250,8 +1250,32 @@ pub fn f32_softmax_inplace(buf: &mut [f32], rows: usize, cols: usize) -> Result<
     }
     #[cfg(miri)]
     {
-        let copy = buf[..total].to_vec();
-        f32_softmax(&copy, buf, rows, cols)?;
+        for r in 0..rows {
+            if cols == 0 {
+                break;
+            }
+            let row = &mut buf[r * cols..(r + 1) * cols];
+            let max_v = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            if !max_v.is_finite() && max_v < 0.0 {
+                row.fill(0.0);
+                continue;
+            }
+            let mut sum = 0.0f32;
+            for v in row.iter_mut() {
+                let d = *v - max_v;
+                let e = if d < -88.37626 { 0.0 } else { d.exp() };
+                *v = e;
+                sum += e;
+            }
+            let inv = if sum > 0.0 && sum.is_finite() {
+                1.0 / sum
+            } else {
+                0.0
+            };
+            for v in row.iter_mut() {
+                *v *= inv;
+            }
+        }
     }
     Ok(())
 }
@@ -1292,8 +1316,18 @@ pub fn f32_gelu_inplace(buf: &mut [f32]) {
     }
     #[cfg(miri)]
     {
-        let copy = buf.to_vec();
-        let _ = f32_gelu(&copy, buf);
+        for v in buf.iter_mut() {
+            let x = *v;
+            let z = x * 0.707_106_77_f32;
+            let az = z.abs();
+            let t = 1.0 / (1.0 + 0.327_591_1 * az);
+            let poly = ((((1.061_405_4 * t - 1.453_152) * t + 1.421_413_7) * t - 0.284_496_75) * t
+                + 0.254_829_6)
+                * t;
+            let erf_abs = 1.0 - poly * (-az * az).exp();
+            let erf_z = if z < 0.0 { -erf_abs } else { erf_abs };
+            *v = 0.5 * x * (1.0 + erf_z);
+        }
     }
 }
 

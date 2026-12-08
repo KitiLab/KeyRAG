@@ -1,39 +1,11 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use kr_format::FormatError;
 use kr_models::{
     DType, KrmModel, KrmWriter, SmallTransformerEncoder, StaticEmbedder, WordPieceScratch,
     WordPieceTokenizer,
 };
 
-struct CountingAlloc;
-
-std::thread_local! {
-    static COUNT_ALLOCS: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-// SAFETY: Delegates directly to System allocator while counting allocations on the active thread.
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNT_ALLOCS.with(|c| {
-            if c.get() {
-                ALLOC_COUNT.with(|n| n.set(n.get() + 1));
-            }
-        });
-        // SAFETY: Caller upholds GlobalAlloc::alloc contract.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: Caller upholds GlobalAlloc::dealloc contract.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 #[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
+static GLOBAL: kr_kernels::CountingAlloc = kr_kernels::CountingAlloc;
 
 fn f32_bytes(vals: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(vals.len() * 4);
@@ -284,15 +256,15 @@ fn test_tiny_encoder_f32_i8_masking_and_zero_alloc() {
         );
 
         // Zero heap allocations on hot query path after warm-up
-        ALLOC_COUNT.with(|n| n.set(0));
-        COUNT_ALLOCS.with(|c| c.set(true));
+        kr_kernels::CountingAlloc::reset();
+        kr_kernels::CountingAlloc::set_counting_thread(true);
         enc.encode_f32("hello keyrag", &mut scratch, &mut out)
             .unwrap();
         let _sc = enc
             .encode_i8("hello keyrag", &mut scratch, &mut out, &mut out_i8)
             .unwrap();
-        COUNT_ALLOCS.with(|c| c.set(false));
-        let allocs = ALLOC_COUNT.with(|n| n.get());
+        kr_kernels::CountingAlloc::set_counting_thread(false);
+        let allocs = kr_kernels::CountingAlloc::count();
         assert_eq!(allocs, 0, "query path allocated on heap");
 
         // Attention masking & padding parity: [CLS, hello, world, PAD, PAD] vs [CLS, hello, world]
