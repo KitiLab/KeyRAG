@@ -769,7 +769,12 @@ fn test_parallel_vs_sequential_parity_and_concurrency() {
             ..spec1.clone()
         };
         let n1 = engine.query(&spec1, &mut s1, &mut o1).unwrap();
+        assert!(!s1.last_parallel_used());
         let n2 = engine.query(&spec2, &mut s2, &mut o2).unwrap();
+        assert_eq!(
+            s2.last_parallel_used(),
+            matches!(mode, SearchMode::Hybrid) && !text.is_empty() && qv.is_some()
+        );
         let n2r = engine.query(&spec2, &mut s2, &mut o2_repeat).unwrap();
         assert_eq!(n1, n2, "case {ci} len mismatch");
         assert_eq!(n2, n2r, "case {ci} repeat len mismatch");

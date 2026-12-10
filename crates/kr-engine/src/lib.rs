@@ -112,6 +112,7 @@ pub enum QueryError {
     MissingPrincipal,
     InvalidK,
     InvalidThreads,
+    WorkerPanicked,
     BufferTooSmall { required: usize },
     Format(FormatError),
 }
@@ -122,6 +123,7 @@ impl fmt::Display for QueryError {
             Self::MissingPrincipal => write!(f, "query principal required unless open_mode=true"),
             Self::InvalidK => write!(f, "k must be in 1..=100"),
             Self::InvalidThreads => write!(f, "threads must be 1 or 2"),
+            Self::WorkerPanicked => write!(f, "dense worker thread panicked"),
             Self::BufferTooSmall { required } => {
                 write!(f, "output buffer too small, required {required}")
             }
@@ -154,10 +156,19 @@ struct RrfEntry {
     score: f32,
 }
 
+enum WorkerOutcome {
+    Ok,
+    Format(FormatError),
+    Panicked,
+}
+
 struct DenseJobState {
     ready: bool,
     done: bool,
+    dead: bool,
     shutdown: bool,
+    #[cfg(test)]
+    inject_panic: bool,
     core: Option<Arc<EngineCore>>,
     qscale: f32,
     hnsw_ef: usize,
@@ -167,7 +178,7 @@ struct DenseJobState {
     dense_scratch: DenseScratch,
     seg_dense_hits: Vec<DenseHit>,
     dense_global: Vec<GlobalCand>,
-    result: Result<(), FormatError>,
+    outcome: WorkerOutcome,
 }
 
 struct DenseWorker {
@@ -176,7 +187,7 @@ struct DenseWorker {
 }
 
 impl DenseWorker {
-    fn new(scratch: &QueryScratch, padded_dim: usize) -> Self {
+    fn new(scratch: &QueryScratch, padded_dim: usize, force_spawn_fail: bool) -> Self {
         let max_chunks = scratch
             .allowed_bitsets
             .iter()
@@ -194,7 +205,10 @@ impl DenseWorker {
         let state = DenseJobState {
             ready: false,
             done: false,
+            dead: force_spawn_fail,
             shutdown: false,
+            #[cfg(test)]
+            inject_panic: false,
             core: None,
             qscale: 0.0,
             hnsw_ef: 64,
@@ -204,9 +218,12 @@ impl DenseWorker {
             dense_scratch: DenseScratch::new(pdim, bin_stride, 100, max_chunks),
             seg_dense_hits: Vec::with_capacity(128),
             dense_global: Vec::with_capacity(n_segs * 128),
-            result: Ok(()),
+            outcome: WorkerOutcome::Ok,
         };
         let shared = Arc::new((Mutex::new(state), Condvar::new()));
+        if force_spawn_fail {
+            return Self { shared, join: None };
+        }
         let worker_shared = Arc::clone(&shared);
         let join = std::thread::Builder::new()
             .name("kr-dense-worker".to_string())
@@ -227,6 +244,12 @@ impl DenseWorker {
                         break;
                     }
                     st.ready = false;
+                    #[cfg(test)]
+                    let do_panic = st.inject_panic;
+                    #[cfg(test)]
+                    {
+                        st.inject_panic = false;
+                    }
                     let DenseJobState {
                         core,
                         qscale,
@@ -237,30 +260,66 @@ impl DenseWorker {
                         dense_scratch,
                         seg_dense_hits,
                         dense_global,
-                        result,
+                        outcome,
                         ..
                     } = &mut *st;
-                    *result = if let Some(ref c) = *core {
-                        run_dense_segments(
-                            c,
-                            q_i8,
-                            *qscale,
-                            *hnsw_ef,
-                            *dense_k,
-                            allowed_bitsets,
-                            dense_scratch,
-                            seg_dense_hits,
-                            dense_global,
-                        )
-                    } else {
-                        Ok(())
+                    let run_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        #[cfg(test)]
+                        if do_panic {
+                            panic!("injected dense worker panic");
+                        }
+                        if let Some(ref c) = *core {
+                            run_dense_segments(
+                                c,
+                                q_i8,
+                                *qscale,
+                                *hnsw_ef,
+                                *dense_k,
+                                allowed_bitsets,
+                                dense_scratch,
+                                seg_dense_hits,
+                                dense_global,
+                            )
+                        } else {
+                            Ok(())
+                        }
+                    }));
+                    *core = None;
+                    let panicked = match run_res {
+                        Ok(Ok(())) => {
+                            *outcome = WorkerOutcome::Ok;
+                            false
+                        }
+                        Ok(Err(e)) => {
+                            *outcome = WorkerOutcome::Format(e);
+                            false
+                        }
+                        Err(_) => {
+                            seg_dense_hits.clear();
+                            dense_global.clear();
+                            *outcome = WorkerOutcome::Panicked;
+                            true
+                        }
                     };
-                    st.core = None;
+                    if panicked {
+                        st.dead = true;
+                    }
                     st.done = true;
                     cvar.notify_one();
+                    if panicked {
+                        break;
+                    }
                 }
             })
             .ok();
+        if join.is_none() {
+            let (lock, _) = &*shared;
+            let mut st = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            st.dead = true;
+        }
         Self { shared, join }
     }
 }
@@ -296,6 +355,12 @@ pub struct QueryScratch {
     rrf_entries: Vec<RrfEntry>,
     q_i8: Vec<i8>,
     dense_worker: Option<DenseWorker>,
+    last_parallel_used: bool,
+    worker_spawn_failed: bool,
+    #[cfg(test)]
+    force_spawn_fail: bool,
+    #[cfg(test)]
+    force_worker_panic: bool,
     pub trace: TraceRing,
 }
 
@@ -333,15 +398,54 @@ impl QueryScratch {
             rrf_entries: Vec::with_capacity(n_segs * 256),
             q_i8: vec![0i8; padded_dim],
             dense_worker: None,
+            last_parallel_used: false,
+            worker_spawn_failed: false,
+            #[cfg(test)]
+            force_spawn_fail: false,
+            #[cfg(test)]
+            force_worker_panic: false,
             trace: TraceRing::new(),
         }
+    }
+
+    /// Returns whether the most recent `Engine::query` call dispatched parallel retrieval.
+    pub fn last_parallel_used(&self) -> bool {
+        self.last_parallel_used
+    }
+
+    /// Returns whether spawning the reusable dense worker thread failed.
+    pub fn worker_spawn_failed(&self) -> bool {
+        self.worker_spawn_failed
     }
 
     /// Pre-spawns the reusable dense worker thread so subsequent `threads=2` queries
     /// incur zero thread-creation or heap-allocation overhead.
     pub fn warm_parallel_worker(&mut self, engine: &Engine) {
-        if self.dense_worker.is_none() {
-            self.dense_worker = Some(DenseWorker::new(self, engine.core.padded_dim));
+        if let Some(ref worker) = self.dense_worker {
+            let dead = {
+                let (lock, _) = &*worker.shared;
+                let st = match lock.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                st.dead
+            };
+            if dead && !self.worker_spawn_failed {
+                // Drop and respawn only if the previous worker exited due to a panic,
+                // not when thread creation itself failed.
+                self.dense_worker = None;
+            }
+        }
+        if self.dense_worker.is_none() && !self.worker_spawn_failed {
+            #[cfg(test)]
+            let force_fail = self.force_spawn_fail;
+            #[cfg(not(test))]
+            let force_fail = false;
+            let worker = DenseWorker::new(self, engine.core.padded_dim, force_fail);
+            if worker.join.is_none() {
+                self.worker_spawn_failed = true;
+            }
+            self.dense_worker = Some(worker);
         }
     }
 }
@@ -775,6 +879,7 @@ impl Engine {
         if spec.threads != 1 && spec.threads != 2 {
             return Err(QueryError::InvalidThreads);
         }
+        scratch.last_parallel_used = false;
         scratch.trace.record(TraceStage::QueryStart, 0, 0);
 
         // 1. Build allowed bitset per segment
@@ -916,10 +1021,17 @@ impl Engine {
                     st.qscale = qscale;
                     st.hnsw_ef = self.hnsw_ef;
                     st.dense_k = dense_k;
+                    st.outcome = WorkerOutcome::Ok;
+                    #[cfg(test)]
+                    {
+                        st.inject_panic = scratch.force_worker_panic;
+                        scratch.force_worker_panic = false;
+                    }
                     st.done = false;
                     st.ready = true;
                     cvar.notify_one();
                     dispatched = true;
+                    scratch.last_parallel_used = true;
                 }
             }
 
@@ -948,7 +1060,11 @@ impl Engine {
                         };
                     }
                     std::mem::swap(&mut scratch.dense_global, &mut st.dense_global);
-                    std::mem::replace(&mut st.result, Ok(()))
+                    match std::mem::replace(&mut st.outcome, WorkerOutcome::Ok) {
+                        WorkerOutcome::Ok => Ok(()),
+                        WorkerOutcome::Format(e) => Err(QueryError::Format(e)),
+                        WorkerOutcome::Panicked => Err(QueryError::WorkerPanicked),
+                    }
                 } else {
                     Ok(())
                 };
@@ -1295,4 +1411,117 @@ fn run_dense_segments(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_format::{ChunkInput, SegmentBuilder};
+    use kr_index::lexical::LexicalBuilder;
+
+    fn make_test_engine() -> Engine {
+        let dim = 64usize;
+        let mut sb = SegmentBuilder::new(dim).fixed_time(1).fixed_id(1);
+        let mut lb = LexicalBuilder::default();
+        for i in 0..8u32 {
+            let toks = vec!["alpha".to_string(), format!("t{i}")];
+            let v: Vec<f32> = (0..dim)
+                .map(|j| if j == i as usize { 1.0 } else { 0.1 })
+                .collect();
+            lb.add_chunk_tokens(i, &toks).unwrap();
+            sb.add_chunk(ChunkInput {
+                external_id: &format!("d{i}"),
+                title: None,
+                text: "alpha",
+                vector: Some(&v),
+                group_ids: &[],
+                is_public: true,
+                tombstoned: false,
+                columns: &[],
+                token_count: toks.len() as u32,
+            })
+            .unwrap();
+        }
+        lb.write_into_segment_builder(&mut sb).unwrap();
+        let seg = Segment::from_bytes(&sb.build_to_vec().unwrap()).unwrap();
+        Engine::new(vec![seg], true)
+            .unwrap()
+            .with_hnsw_ef(0)
+            .with_parallel_min_chunks(0)
+    }
+
+    #[test]
+    fn test_worker_spawn_failure_falls_back_sequentially_and_is_observable() {
+        let engine = make_test_engine();
+        let mut s_seq = QueryScratch::for_engine(&engine);
+        let mut s_fail = QueryScratch::for_engine(&engine);
+        s_fail.force_spawn_fail = true;
+
+        let qvec = vec![0.25f32; 64];
+        let spec_seq = QuerySpec {
+            text: "alpha t2",
+            query_vector: Some(&qvec),
+            k: 5,
+            mode: SearchMode::Hybrid,
+            threads: 1,
+            ..Default::default()
+        };
+        let spec_par = QuerySpec {
+            threads: 2,
+            ..spec_seq.clone()
+        };
+
+        let mut out_seq = vec![QueryHit::with_capacity(16); 5];
+        let mut out_fail = vec![QueryHit::with_capacity(16); 5];
+        let n1 = engine.query(&spec_seq, &mut s_seq, &mut out_seq).unwrap();
+        let n2 = engine.query(&spec_par, &mut s_fail, &mut out_fail).unwrap();
+
+        assert!(!s_seq.last_parallel_used());
+        assert!(!s_fail.last_parallel_used());
+        assert!(s_fail.worker_spawn_failed());
+        assert_eq!(n1, n2);
+        for i in 0..n1 {
+            assert_eq!(out_seq[i].external_id, out_fail[i].external_id);
+            assert!((out_seq[i].score - out_fail[i].score).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_worker_panic_returns_terminal_error_and_allows_recovery() {
+        let engine = make_test_engine();
+        let mut scratch = QueryScratch::for_engine(&engine);
+        scratch.warm_parallel_worker(&engine);
+        scratch.force_worker_panic = true;
+
+        let qvec = vec![0.25f32; 64];
+        let spec = QuerySpec {
+            text: "alpha t1",
+            query_vector: Some(&qvec),
+            k: 5,
+            mode: SearchMode::Hybrid,
+            threads: 2,
+            ..Default::default()
+        };
+        let mut out = vec![QueryHit::with_capacity(16); 5];
+        let err = engine.query(&spec, &mut scratch, &mut out);
+        assert!(matches!(err, Err(QueryError::WorkerPanicked)));
+        assert!(scratch.last_parallel_used());
+        assert!(!scratch.worker_spawn_failed());
+
+        // Subsequent threads=2 query respawns a clean worker and succeeds with identical results
+        let mut s_seq = QueryScratch::for_engine(&engine);
+        let mut out_seq = vec![QueryHit::with_capacity(16); 5];
+        let spec_seq = QuerySpec {
+            threads: 1,
+            ..spec.clone()
+        };
+        let n_seq = engine.query(&spec_seq, &mut s_seq, &mut out_seq).unwrap();
+        let n_rec = engine.query(&spec, &mut scratch, &mut out).unwrap();
+        assert!(scratch.last_parallel_used());
+        assert_eq!(n_seq, n_rec);
+        for i in 0..n_seq {
+            assert_eq!(out_seq[i].external_id, out[i].external_id);
+            assert!((out_seq[i].score - out[i].score).abs() < 1e-6);
+        }
+    }
 }
