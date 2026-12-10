@@ -23,7 +23,7 @@ Status: Accepted (Phase 1 WP1a). Implements [phase1-design.md](phase1-design.md)
 | ---: | ---: | :--- | :--- | :--- |
 | `0` | `8` | `[u8; 8]` | `magic` | `"KRSEG\0\0\0"` (`4B 52 53 45 47 00 00 00`) |
 | `8` | `2` | `u16` | `major` | Format major version (`1`). Reader rejects `major > 1` or `major == 0`. |
-| `10` | `2` | `u16` | `minor` | Format minor version (`0` in WP1; `1` when D-006 ANN sections are added). |
+| `10` | `2` | `u16` | `minor` | Format minor version (`0` in WP1; `1` when `SEC_HNSW` type 32 is present without type 33; `2` when `SEC_MULTI_VEC` type 33 is present). |
 | `12` | `4` | `u32` | `flags` | Feature/option bitflags (bit `0`: `HAS_F32_COPY`; unknown bits ignored). |
 | `16` | `8` | `u64` | `segment_id` | Segment identifier (random at creation; deterministic when `fixed_id` / `fixed_time` is set). |
 | `24` | `8` | `u64` | `created_ms` | Creation timestamp in Unix milliseconds (`0` or caller-supplied `fixed_time` for determinism). |
@@ -173,12 +173,31 @@ Let `n = header.num_chunks`.
 - `count = n`, `aux = d`.
 - Payload: `[f32; n * d]` row-major unpadded IEEE-754 little-endian floats.
 
-### Type `32`: `SEC_HNSW` (optional ANN graph, sets header `minor = 1`)
+### Type `32`: `SEC_HNSW` (optional ANN graph, sets header `minor >= 1`)
 - `count = n`, `aux = m`.
 - Payload:
   - `m: u32`, `m0: u32`, `ef_construction: u32`, `max_level: u32`, `n: u32`, `entry_point_plus_1: u32` (`0` = `None`, `id + 1` = `Some(id)`).
   - `node_levels: [u8; n]`.
   - When `entry_point_plus_1 != 0`, for each level `0..=max_level`: `offsets: [u32; n + 1]`, `nbrs_len: u32`, `neighbors: [u32; nbrs_len]`.
+
+### Type `33`: `SEC_MULTI_VEC` (optional per-document token vectors, sets header `minor = 2`)
+- `count = total_tokens` (`u64`), `aux = d` (`u64`, unpadded token embedding dimension).
+- `header.minor` MUST be `>= 2` when type `33` is present; readers reject type `33` if `header.minor < 2`.
+- Payload (little-endian, overflow-checked):
+  - **64-byte sub-header** (`+0..+64`):
+    - `+0`: `version: u16` (`1`)
+    - `+2`: `reserved0: u16` (`0`)
+    - `+4`: `d: u32` (`> 0`)
+    - `+8`: `padded_dim: u32` (`((d + 63) / 64) * 64`, `>= d`, multiple of 64)
+    - `+12`: `max_tokens_per_doc: u32` (`> 0`)
+    - `+16`: `num_chunks: u32` (MUST equal `header.num_chunks`)
+    - `+20`: `reserved1: u32` (`0`)
+    - `+24`: `total_tokens: u64` (MUST equal `section.count` and `doc_offsets[num_chunks]`)
+    - `+32`: `reserved2: [u8; 32]` (all `0x00`)
+  - **`doc_offsets: [u64; num_chunks + 1]`**: `doc_offsets[0] == 0`, non-decreasing, `doc_offsets[i + 1] - doc_offsets[i] <= max_tokens_per_doc`, `doc_offsets[num_chunks] == total_tokens`. Empty documents have `doc_offsets[i] == doc_offsets[i + 1]`.
+  - **`scales: [f32; total_tokens]`**: every scale MUST be finite and strictly positive (`scale.is_finite() && scale > 0.0`).
+  - **`vectors: [i8; total_tokens * padded_dim]`**: row-major signed `int8` in `[-127, 127]` (`-128` forbidden); padding components `[d .. padded_dim)` MUST be `0`.
+  - Exact byte length MUST equal `64 + (num_chunks + 1) * 8 + total_tokens * 4 + total_tokens * padded_dim`.
 
 ## 7. Roaring-Style Compressed Bitmap Serialization
 

@@ -27,6 +27,7 @@ pub const SEC_COLUMNS: u32 = 12;
 pub const SEC_SEG_META: u32 = 13;
 pub const SEC_VEC_F32: u32 = 14;
 pub const SEC_HNSW: u32 = 32;
+pub const SEC_MULTI_VEC: u32 = 33;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentHeader {
@@ -64,6 +65,83 @@ pub struct VecI8Header {
     pub dim: u32,
     pub padded_dim: u32,
     pub rows: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultiVecHeader {
+    pub version: u16,
+    pub dim: u32,
+    pub padded_dim: u32,
+    pub max_tokens_per_doc: u32,
+    pub num_chunks: u32,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MultiVecView<'a> {
+    header: MultiVecHeader,
+    offsets_bytes: &'a [u8],
+    scales_bytes: &'a [u8],
+    vecs_bytes: &'a [u8],
+}
+
+impl<'a> MultiVecView<'a> {
+    pub fn header(&self) -> &MultiVecHeader {
+        &self.header
+    }
+
+    pub fn doc_token_range(&self, doc_id: u32) -> Result<(usize, usize), FormatError> {
+        if doc_id >= self.header.num_chunks {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC doc_id out of range",
+            ));
+        }
+        let idx = usize::try_from(doc_id)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC doc_id overflow"))?;
+        let off0 = idx
+            .checked_mul(8)
+            .ok_or(FormatError::SectionMalformed("MULTI_VEC offset overflow"))?;
+        let off1 = off0
+            .checked_add(8)
+            .ok_or(FormatError::SectionMalformed("MULTI_VEC offset overflow"))?;
+        let s = usize::try_from(read_u64_le(self.offsets_bytes, off0)?)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC range overflow"))?;
+        let e = usize::try_from(read_u64_le(self.offsets_bytes, off1)?)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC range overflow"))?;
+        Ok((s, e))
+    }
+
+    pub fn token_scale(&self, tok_idx: usize) -> Result<f32, FormatError> {
+        let off = tok_idx
+            .checked_mul(4)
+            .ok_or(FormatError::SectionMalformed("MULTI_VEC scale overflow"))?;
+        read_f32_le(self.scales_bytes, off)
+    }
+
+    pub fn doc_scales_bytes(&self, doc_id: u32) -> Result<&'a [u8], FormatError> {
+        let (s, e) = self.doc_token_range(doc_id)?;
+        let off = s.checked_mul(4).ok_or(FormatError::SectionMalformed(
+            "MULTI_VEC scales off overflow",
+        ))?;
+        let len = e.checked_sub(s).and_then(|n| n.checked_mul(4)).ok_or(
+            FormatError::SectionMalformed("MULTI_VEC scales len overflow"),
+        )?;
+        slice_at(self.scales_bytes, off, len)
+    }
+
+    pub fn doc_vecs_bytes(&self, doc_id: u32) -> Result<&'a [u8], FormatError> {
+        let (s, e) = self.doc_token_range(doc_id)?;
+        let pdim = usize::try_from(self.header.padded_dim)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC padded_dim overflow"))?;
+        let off = s
+            .checked_mul(pdim)
+            .ok_or(FormatError::SectionMalformed("MULTI_VEC vecs off overflow"))?;
+        let len = e
+            .checked_sub(s)
+            .and_then(|n| n.checked_mul(pdim))
+            .ok_or(FormatError::SectionMalformed("MULTI_VEC vecs len overflow"))?;
+        slice_at(self.vecs_bytes, off, len)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -570,6 +648,183 @@ impl Segment {
             model_rev,
         }))
     }
+
+    pub fn multi_vec_view(&self) -> Result<Option<MultiVecView<'_>>, FormatError> {
+        let Some(sec) = self.raw_section(SEC_MULTI_VEC) else {
+            return Ok(None);
+        };
+        if self.header.minor < 2 {
+            return Err(FormatError::SectionMalformed(
+                "SEC_MULTI_VEC requires header.minor >= 2",
+            ));
+        }
+        let b = sec.bytes;
+        if b.len() < 64 {
+            return Err(FormatError::SectionMalformed("MULTI_VEC sub-header < 64B"));
+        }
+        let version = read_u16_le(b, 0)?;
+        let reserved0 = read_u16_le(b, 2)?;
+        let dim = read_u32_le(b, 4)?;
+        let padded_dim = read_u32_le(b, 8)?;
+        let max_tokens_per_doc = read_u32_le(b, 12)?;
+        let num_chunks = read_u32_le(b, 16)?;
+        let reserved1 = read_u32_le(b, 20)?;
+        let total_tokens = read_u64_le(b, 24)?;
+        let reserved2 = slice_at(b, 32, 32)?;
+
+        if version != 1 || reserved0 != 0 || reserved1 != 0 || reserved2.iter().any(|&x| x != 0) {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC invalid version or non-zero reserved",
+            ));
+        }
+        if dim == 0 || max_tokens_per_doc == 0 {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC dim and max_tokens_per_doc must be > 0",
+            ));
+        }
+        let expected_pdim =
+            dim.div_ceil(64)
+                .checked_mul(64)
+                .ok_or(FormatError::SectionMalformed(
+                    "MULTI_VEC padded_dim overflow",
+                ))?;
+        if padded_dim != expected_pdim {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC padded_dim mismatch",
+            ));
+        }
+        if num_chunks != self.header.num_chunks {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC num_chunks mismatch",
+            ));
+        }
+        if total_tokens != sec.count || u64::from(dim) != sec.aux {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC section table count/aux mismatch",
+            ));
+        }
+
+        let n_offsets = usize::try_from(num_chunks)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or(FormatError::SectionMalformed(
+                "MULTI_VEC offsets count overflow",
+            ))?;
+        let offsets_len = n_offsets
+            .checked_mul(8)
+            .ok_or(FormatError::SectionMalformed(
+                "MULTI_VEC offsets bytes overflow",
+            ))?;
+        let total_tok_usize = usize::try_from(total_tokens)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC total_tokens overflow"))?;
+        let pdim_usize = usize::try_from(padded_dim)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC padded_dim overflow"))?;
+        let dim_usize = usize::try_from(dim)
+            .map_err(|_| FormatError::SectionMalformed("MULTI_VEC dim overflow"))?;
+        let scales_len = total_tok_usize
+            .checked_mul(4)
+            .ok_or(FormatError::SectionMalformed(
+                "MULTI_VEC scales bytes overflow",
+            ))?;
+        let vecs_len =
+            total_tok_usize
+                .checked_mul(pdim_usize)
+                .ok_or(FormatError::SectionMalformed(
+                    "MULTI_VEC vecs bytes overflow",
+                ))?;
+        let expected_len = 64usize
+            .checked_add(offsets_len)
+            .and_then(|v| v.checked_add(scales_len))
+            .and_then(|v| v.checked_add(vecs_len))
+            .ok_or(FormatError::SectionMalformed(
+                "MULTI_VEC total len overflow",
+            ))?;
+        if b.len() != expected_len {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC payload length mismatch",
+            ));
+        }
+
+        let offsets_bytes = slice_at(b, 64, offsets_len)?;
+        let scales_off = 64usize
+            .checked_add(offsets_len)
+            .ok_or(FormatError::SectionMalformed(
+                "MULTI_VEC scales off overflow",
+            ))?;
+        let scales_bytes = slice_at(b, scales_off, scales_len)?;
+        let vecs_off = scales_off
+            .checked_add(scales_len)
+            .ok_or(FormatError::SectionMalformed("MULTI_VEC vecs off overflow"))?;
+        let vecs_bytes = slice_at(b, vecs_off, vecs_len)?;
+
+        // Validate offsets: first == 0, non-decreasing, per-doc <= max_tokens_per_doc, last == total_tokens
+        let mut prev = read_u64_le(offsets_bytes, 0)?;
+        if prev != 0 {
+            return Err(FormatError::SectionMalformed("MULTI_VEC offsets[0] != 0"));
+        }
+        let max_tok_u64 = u64::from(max_tokens_per_doc);
+        for i in 1..n_offsets {
+            let cur = read_u64_le(offsets_bytes, i * 8)?;
+            if cur < prev {
+                return Err(FormatError::SectionMalformed(
+                    "MULTI_VEC offsets non-monotonic",
+                ));
+            }
+            if cur - prev > max_tok_u64 {
+                return Err(FormatError::SectionMalformed(
+                    "MULTI_VEC doc token count exceeds max_tokens_per_doc",
+                ));
+            }
+            prev = cur;
+        }
+        if prev != total_tokens {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC final offset != total_tokens",
+            ));
+        }
+
+        // Validate scales (finite and strictly positive)
+        for ti in 0..total_tok_usize {
+            let sc = read_f32_le(scales_bytes, ti * 4)?;
+            if !sc.is_finite() || sc <= 0.0 {
+                return Err(FormatError::SectionMalformed(
+                    "MULTI_VEC invalid token scale",
+                ));
+            }
+        }
+
+        // Validate i8 range (-128 forbidden) and zero padding
+        for ti in 0..total_tok_usize {
+            let row_off = ti
+                .checked_mul(pdim_usize)
+                .ok_or(FormatError::SectionMalformed("MULTI_VEC row overflow"))?;
+            let row = slice_at(vecs_bytes, row_off, pdim_usize)?;
+            for &raw in row.get(..dim_usize).unwrap_or(&[]) {
+                if (raw as i8) == i8::MIN {
+                    return Err(FormatError::SectionMalformed("MULTI_VEC -128 component"));
+                }
+            }
+            for &pad in row.get(dim_usize..).unwrap_or(&[]) {
+                if pad != 0 {
+                    return Err(FormatError::SectionMalformed("MULTI_VEC non-zero padding"));
+                }
+            }
+        }
+
+        Ok(Some(MultiVecView {
+            header: MultiVecHeader {
+                version,
+                dim,
+                padded_dim,
+                max_tokens_per_doc,
+                num_chunks,
+                total_tokens,
+            },
+            offsets_bytes,
+            scales_bytes,
+            vecs_bytes,
+        }))
+    }
 }
 
 fn parse_envelope(data: &[u8]) -> Result<(SegmentHeader, Vec<SectionEntry>, u32), FormatError> {
@@ -674,6 +929,11 @@ fn parse_envelope(data: &[u8]) -> Result<(SegmentHeader, Vec<SectionEntry>, u32)
         }
         prev_end = s_end;
 
+        if sec_type == SEC_MULTI_VEC && minor < 2 {
+            return Err(FormatError::SectionMalformed(
+                "SEC_MULTI_VEC requires header.minor >= 2",
+            ));
+        }
         sections.push(SectionEntry {
             sec_type,
             flags: s_flags,

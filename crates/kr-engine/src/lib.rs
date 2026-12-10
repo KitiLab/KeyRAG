@@ -870,6 +870,7 @@ impl Engine {
         scratch: &mut QueryScratch,
         out: &mut [QueryHit],
     ) -> Result<usize, QueryError> {
+        scratch.last_parallel_used = false;
         if spec.principal.is_none() && !self.open_mode {
             return Err(QueryError::MissingPrincipal);
         }
@@ -879,7 +880,6 @@ impl Engine {
         if spec.threads != 1 && spec.threads != 2 {
             return Err(QueryError::InvalidThreads);
         }
-        scratch.last_parallel_used = false;
         scratch.trace.record(TraceStage::QueryStart, 0, 0);
 
         // 1. Build allowed bitset per segment

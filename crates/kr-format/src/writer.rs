@@ -5,8 +5,8 @@ use crate::crc32c::crc32c;
 use crate::error::FormatError;
 use crate::reader::{
     ColumnValue, FOOTER_LEN, FOOTER_MAGIC, HEADER_LEN, HEADER_MAGIC, SECTION_ENTRY_LEN,
-    SEC_COLUMNS, SEC_DOC_IDS, SEC_DOC_LEN, SEC_PERMS, SEC_SEG_META, SEC_TEXTS, SEC_TITLES,
-    SEC_TOMBSTONES, SEC_VEC_BIN, SEC_VEC_F32, SEC_VEC_I8,
+    SEC_COLUMNS, SEC_DOC_IDS, SEC_DOC_LEN, SEC_MULTI_VEC, SEC_PERMS, SEC_SEG_META, SEC_TEXTS,
+    SEC_TITLES, SEC_TOMBSTONES, SEC_VEC_BIN, SEC_VEC_F32, SEC_VEC_I8,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -69,6 +69,13 @@ pub struct SegmentBuilder {
     col_types: BTreeMap<String, u8>,
     col_vals: BTreeMap<String, Vec<ColumnValue>>,
     raw_sections: Vec<RawSec>,
+
+    mv_enabled: bool,
+    mv_dim: usize,
+    mv_max_tokens_per_doc: u32,
+    mv_offsets: Vec<u64>,
+    mv_scales: Vec<f32>,
+    mv_vecs_i8: Vec<i8>,
 }
 
 impl SegmentBuilder {
@@ -103,7 +110,86 @@ impl SegmentBuilder {
             col_types: BTreeMap::new(),
             col_vals: BTreeMap::new(),
             raw_sections: Vec::new(),
+            mv_enabled: false,
+            mv_dim: 0,
+            mv_max_tokens_per_doc: 0,
+            mv_offsets: vec![0],
+            mv_scales: Vec::new(),
+            mv_vecs_i8: Vec::new(),
         }
+    }
+
+    pub fn with_multi_vectors(
+        mut self,
+        dim: usize,
+        max_tokens_per_doc: u32,
+    ) -> Result<Self, FormatError> {
+        if dim == 0 || max_tokens_per_doc == 0 {
+            return Err(FormatError::InvalidInput(
+                "multi-vector dim and max_tokens_per_doc must be > 0",
+            ));
+        }
+        let _ = u32::try_from(dim)
+            .ok()
+            .and_then(|d| d.div_ceil(64).checked_mul(64))
+            .ok_or(FormatError::InvalidInput("multi-vector dim overflow"))?;
+        self.mv_enabled = true;
+        self.mv_dim = dim;
+        self.mv_max_tokens_per_doc = max_tokens_per_doc;
+        Ok(self)
+    }
+
+    pub fn add_doc_multi_vectors(
+        &mut self,
+        flat_f32: &[f32],
+        n_tokens: usize,
+    ) -> Result<(), FormatError> {
+        if !self.mv_enabled {
+            return Err(FormatError::InvalidInput("multi-vectors not enabled"));
+        }
+        let n_tok_u32 = u32::try_from(n_tokens)
+            .map_err(|_| FormatError::InvalidInput("multi-vector token count overflow"))?;
+        if n_tok_u32 > self.mv_max_tokens_per_doc {
+            return Err(FormatError::InvalidInput(
+                "multi-vector token count exceeds max_tokens_per_doc",
+            ));
+        }
+        let expected_f32 = n_tokens
+            .checked_mul(self.mv_dim)
+            .ok_or(FormatError::InvalidInput("multi-vector f32 len overflow"))?;
+        if flat_f32.len() != expected_f32 {
+            return Err(FormatError::InvalidInput(
+                "multi-vector slice length mismatch",
+            ));
+        }
+        let pdim = self.mv_dim.div_ceil(64) * 64;
+        let mut q = vec![0i8; pdim];
+        for t in 0..n_tokens {
+            let start = t * self.mv_dim;
+            let vec_slice = flat_f32
+                .get(start..start + self.mv_dim)
+                .ok_or(FormatError::InvalidInput("multi-vector slice bounds"))?;
+            if vec_slice.iter().any(|x| !x.is_finite()) {
+                return Err(FormatError::InvalidInput(
+                    "non-finite float in multi-vector",
+                ));
+            }
+            let scale = kr_kernels::quantize_i8(vec_slice, pdim, &mut q)
+                .map_err(|_| FormatError::InvalidInput("quantize_i8 failed"))?;
+            if !scale.is_finite() || scale <= 0.0 {
+                return Err(FormatError::InvalidInput("invalid multi-vector scale"));
+            }
+            self.mv_scales.push(scale);
+            self.mv_vecs_i8.extend_from_slice(&q);
+        }
+        let prev = self.mv_offsets.last().copied().unwrap_or(0);
+        let next = prev
+            .checked_add(u64::from(n_tok_u32))
+            .ok_or(FormatError::InvalidInput(
+                "multi-vector total_tokens overflow",
+            ))?;
+        self.mv_offsets.push(next);
+        Ok(())
     }
 
     pub fn fixed_time(mut self, ms: u64) -> Self {
@@ -402,6 +488,72 @@ impl SegmentBuilder {
             bytes: meta,
         });
 
+        if self.mv_enabled {
+            let n_usize = usize::try_from(n)
+                .map_err(|_| FormatError::InvalidInput("multi-vector num_chunks overflow"))?;
+            if self.mv_offsets.len() != n_usize + 1 {
+                return Err(FormatError::InvalidInput(
+                    "multi-vector doc count does not match num_chunks",
+                ));
+            }
+            let dim_u32 = u32::try_from(self.mv_dim)
+                .map_err(|_| FormatError::InvalidInput("multi-vector dim overflow"))?;
+            let pdim = self.mv_dim.div_ceil(64) * 64;
+            let pdim_u32 = u32::try_from(pdim)
+                .map_err(|_| FormatError::InvalidInput("multi-vector pdim overflow"))?;
+            let total_tokens = self.mv_offsets.last().copied().unwrap_or(0);
+            let total_tok_usize = usize::try_from(total_tokens)
+                .map_err(|_| FormatError::InvalidInput("multi-vector total_tokens overflow"))?;
+            let offsets_bytes_len =
+                (n_usize + 1)
+                    .checked_mul(8)
+                    .ok_or(FormatError::InvalidInput(
+                        "multi-vector offsets len overflow",
+                    ))?;
+            let scales_bytes_len =
+                total_tok_usize
+                    .checked_mul(4)
+                    .ok_or(FormatError::InvalidInput(
+                        "multi-vector scales len overflow",
+                    ))?;
+            let vecs_bytes_len = total_tok_usize
+                .checked_mul(pdim)
+                .ok_or(FormatError::InvalidInput("multi-vector vecs len overflow"))?;
+            let payload_len = 64usize
+                .checked_add(offsets_bytes_len)
+                .and_then(|v| v.checked_add(scales_bytes_len))
+                .and_then(|v| v.checked_add(vecs_bytes_len))
+                .ok_or(FormatError::InvalidInput(
+                    "multi-vector payload len overflow",
+                ))?;
+            let mut mv_buf = Vec::with_capacity(payload_len);
+            mv_buf.extend_from_slice(&1u16.to_le_bytes());
+            mv_buf.extend_from_slice(&0u16.to_le_bytes());
+            mv_buf.extend_from_slice(&dim_u32.to_le_bytes());
+            mv_buf.extend_from_slice(&pdim_u32.to_le_bytes());
+            mv_buf.extend_from_slice(&self.mv_max_tokens_per_doc.to_le_bytes());
+            mv_buf.extend_from_slice(&(n as u32).to_le_bytes());
+            mv_buf.extend_from_slice(&0u32.to_le_bytes());
+            mv_buf.extend_from_slice(&total_tokens.to_le_bytes());
+            mv_buf.extend_from_slice(&[0u8; 32]);
+            for &off in &self.mv_offsets {
+                mv_buf.extend_from_slice(&off.to_le_bytes());
+            }
+            for &sc in &self.mv_scales {
+                mv_buf.extend_from_slice(&sc.to_le_bytes());
+            }
+            for &q in &self.mv_vecs_i8 {
+                mv_buf.push(q as u8);
+            }
+            secs.push(RawSec {
+                sec_type: SEC_MULTI_VEC,
+                flags: 0,
+                count: total_tokens,
+                aux: u64::from(dim_u32),
+                bytes: mv_buf,
+            });
+        }
+
         secs.sort_by_key(|s| s.sec_type);
         for w in secs.windows(2) {
             if let [a, b] = w {
@@ -436,7 +588,9 @@ impl SegmentBuilder {
         };
         let seg_id = self.fixed_id.unwrap_or(0x4B52_5345_475F_3031);
         let created_ms = self.fixed_time.unwrap_or(0);
-        let minor = if secs.iter().any(|s| s.sec_type >= 32) {
+        let minor = if secs.iter().any(|s| s.sec_type == SEC_MULTI_VEC) {
+            2
+        } else if secs.iter().any(|s| s.sec_type >= 32) {
             1
         } else {
             0

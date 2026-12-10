@@ -24,6 +24,7 @@ pub use error::FormatError;
 pub use mmap::Mmap;
 pub use mmap_lock::DirLock;
 pub use reader::{
-    ColumnValue, RawSection, SectionEntry, SegMeta, Segment, SegmentHeader, VecI8Header, SEC_HNSW,
+    ColumnValue, MultiVecHeader, MultiVecView, RawSection, SectionEntry, SegMeta, Segment,
+    SegmentHeader, VecI8Header, SEC_HNSW, SEC_MULTI_VEC,
 };
 pub use writer::{ChunkInput, SegmentBuilder};
