@@ -282,6 +282,85 @@ fn test_tiny_encoder_f32_i8_masking_and_zero_alloc() {
         for (a, b) in out_unpadded.iter().zip(out_padded.iter()) {
             assert!((a - b).abs() < 1e-4, "padding mask drift: {a} vs {b}");
         }
+
+        // Token-level output checks:
+        // 1. Padding tokens never emitted; matches unpadded token vectors
+        let mut tok_unpad = vec![0.0f32; 8 * enc.dim()];
+        let mut tok_pad = vec![0.0f32; 8 * enc.dim()];
+        let n_unpad = enc
+            .encode_token_ids_vectors_f32(&[2, 4, 5], None, 8, false, &mut scratch, &mut tok_unpad)
+            .unwrap();
+        let n_pad = enc
+            .encode_token_ids_vectors_f32(
+                &[2, 4, 5, 0, 0],
+                Some(&[1, 1, 1, 0, 0]),
+                8,
+                false,
+                &mut scratch,
+                &mut tok_pad,
+            )
+            .unwrap();
+        assert_eq!(n_unpad, 3);
+        assert_eq!(n_pad, 3);
+        for (a, b) in tok_unpad[..3 * enc.dim()]
+            .iter()
+            .zip(tok_pad[..3 * enc.dim()].iter())
+        {
+            assert!((a - b).abs() < 1e-4, "token padding drift: {a} vs {b}");
+        }
+
+        // 2. Mean-pooling raw token vectors + L2 norm equals encode_token_ids
+        let mut pooled = vec![0.0f32; enc.dim()];
+        for t in 0..3 {
+            for d in 0..enc.dim() {
+                pooled[d] += tok_unpad[t * enc.dim() + d];
+            }
+        }
+        let norm = pooled.iter().map(|x| x * x).sum::<f32>().sqrt();
+        for (p, &u) in pooled.iter().zip(out_unpadded.iter()) {
+            assert!(((p / norm) - u).abs() < 1e-4);
+        }
+
+        // 3. Special-token exclusion + deterministic max_tokens cap + per-token L2 norm
+        let n_content = enc
+            .encode_token_vectors_f32(
+                "hello world keyrag",
+                2,
+                false,
+                true,
+                &mut scratch,
+                &mut tok_unpad,
+            )
+            .unwrap();
+        assert_eq!(n_content, 2);
+        for t in 0..n_content {
+            let nrm: f32 = tok_unpad[t * enc.dim()..(t + 1) * enc.dim()]
+                .iter()
+                .map(|v| v * v)
+                .sum::<f32>()
+                .sqrt();
+            assert!((nrm - 1.0).abs() < 1e-4);
+        }
+
+        // 4. Zero heap allocations after warm-up on encode_token_vectors_f32
+        kr_kernels::CountingAlloc::reset();
+        kr_kernels::CountingAlloc::set_counting_thread(true);
+        let _ = enc
+            .encode_token_vectors_f32(
+                "hello keyrag",
+                8,
+                false,
+                false,
+                &mut scratch,
+                &mut tok_unpad,
+            )
+            .unwrap();
+        kr_kernels::CountingAlloc::set_counting_thread(false);
+        assert_eq!(
+            kr_kernels::CountingAlloc::count(),
+            0,
+            "token-vector path allocated on heap"
+        );
     }
 }
 

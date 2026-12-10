@@ -61,6 +61,7 @@ static void (*fn_f32_layernorm)(const float *, const float * restrict, const flo
 static void (*fn_f32_softmax)(const float *, float *, size_t, size_t) = kr_f32_softmax_ref;
 static void (*fn_f32_gelu)(const float *, float *, size_t) = kr_f32_gelu_ref;
 static void (*fn_f32_sdpa)(const float * restrict, const float * restrict, const float * restrict, const float * restrict, size_t, float * restrict, float * restrict, size_t, size_t, size_t, float) = kr_f32_sdpa_ref;
+static float (*fn_i8_maxsim)(const int8_t * restrict, const float * restrict, size_t, const int8_t * restrict, const float * restrict, size_t, size_t) = kr_i8_maxsim_ref;
 
 void kr_kernels_init(void) {
 #if defined(__APPLE__) && defined(__x86_64__)
@@ -111,6 +112,7 @@ void kr_kernels_init(void) {
         fn_f32_softmax = kr_f32_softmax_avx2;
         fn_f32_gelu = kr_f32_gelu_avx2;
         fn_f32_sdpa = kr_f32_sdpa_avx2;
+        fn_i8_maxsim = kr_i8_maxsim_avx2;
     } else {
         g_active_isa = KR_ISA_SCALAR;
         fn_i8_dot_batch = kr_i8_dot_batch_ref;
@@ -140,6 +142,7 @@ void kr_kernels_init(void) {
         fn_f32_softmax = kr_f32_softmax_ref;
         fn_f32_gelu = kr_f32_gelu_ref;
         fn_f32_sdpa = kr_f32_sdpa_ref;
+        fn_i8_maxsim = kr_i8_maxsim_ref;
     }
     fn_crc32c = use_sse42 ? kr_crc32c_sse42 : kr_crc32c_ref;
 }
@@ -192,3 +195,6 @@ void kr_f32_layernorm(const float * x, const float * restrict gamma, const float
 void kr_f32_softmax(const float * x, float * out, size_t rows, size_t cols) { fn_f32_softmax(x, out, rows, cols); }
 void kr_f32_gelu(const float * x, float * out, size_t len) { fn_f32_gelu(x, out, len); }
 void kr_f32_sdpa(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale) { fn_f32_sdpa(q, k, v, attn_mask, mask_stride, out, scratch, seq_q, seq_k, head_dim, scale); }
+float kr_i8_maxsim(const int8_t * restrict q_vecs, const float * restrict q_scales, size_t n_q, const int8_t * restrict d_vecs, const float * restrict d_scales, size_t n_d, size_t padded_dim) {
+    return fn_i8_maxsim(q_vecs, q_scales, n_q, d_vecs, d_scales, n_d, padded_dim);
+}

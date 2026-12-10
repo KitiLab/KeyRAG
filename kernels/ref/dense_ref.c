@@ -263,3 +263,36 @@ void kr_sign_bits_ref(
         }
     }
 }
+
+float kr_i8_maxsim_ref(
+    const int8_t * restrict q_vecs,
+    const float * restrict q_scales,
+    size_t n_q,
+    const int8_t * restrict d_vecs,
+    const float * restrict d_scales,
+    size_t n_d,
+    size_t padded_dim
+) {
+    if (n_q == 0 || n_d == 0 || padded_dim == 0) {
+        return 0.0f;
+    }
+    double total = 0.0;
+    for (size_t qi = 0; qi < n_q; qi++) {
+        const int8_t *q = q_vecs + qi * padded_dim;
+        float qsc = q_scales[qi];
+        float best = -INFINITY;
+        for (size_t dj = 0; dj < n_d; dj++) {
+            const int8_t *d = d_vecs + dj * padded_dim;
+            int32_t dot = 0;
+            for (size_t k = 0; k < padded_dim; k++) {
+                dot += (int32_t)q[k] * (int32_t)d[k];
+            }
+            float sim = (float)dot * (qsc * d_scales[dj]);
+            if (sim > best) {
+                best = sim;
+            }
+        }
+        total += (double)best;
+    }
+    return (float)total;
+}

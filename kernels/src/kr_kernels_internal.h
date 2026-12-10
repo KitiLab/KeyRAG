@@ -70,4 +70,7 @@ void kr_f32_softmax_avx2(const float * x, float * out, size_t rows, size_t cols)
 void kr_f32_gelu_avx2(const float * x, float * out, size_t len);
 void kr_f32_sdpa_avx2(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale);
 
+float kr_i8_maxsim_ref(const int8_t * restrict q_vecs, const float * restrict q_scales, size_t n_q, const int8_t * restrict d_vecs, const float * restrict d_scales, size_t n_d, size_t padded_dim);
+float kr_i8_maxsim_avx2(const int8_t * restrict q_vecs, const float * restrict q_scales, size_t n_q, const int8_t * restrict d_vecs, const float * restrict d_scales, size_t n_d, size_t padded_dim);
+
 #endif /* KR_KERNELS_INTERNAL_H */

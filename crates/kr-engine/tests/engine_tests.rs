@@ -864,3 +864,53 @@ fn test_zero_heap_allocations_parallel_threads2() {
         "expected 0 heap allocations on warmed threads=2 path, got {allocs}"
     );
 }
+
+#[test]
+fn test_last_parallel_used_resets_on_invalid_query() {
+    let mut rng = Xr64(0x1122_3344_5566_7788);
+    let dim = 64usize;
+    let docs = gen_docs(&mut rng, 16, dim);
+    let seg = build_segment_from_docs(&docs, dim);
+    let engine = Engine::new(vec![seg], false)
+        .unwrap()
+        .with_parallel_min_chunks(0);
+    let mut scratch = QueryScratch::for_engine(&engine);
+    let mut out = vec![QueryHit::with_capacity(32); 5];
+    let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+
+    let ok_spec = QuerySpec {
+        text: "w0 w1",
+        query_vector: Some(&qvec),
+        principal: Some(&[1, 2]),
+        k: 5,
+        mode: SearchMode::Hybrid,
+        threads: 2,
+        ..Default::default()
+    };
+    let _ = engine.query(&ok_spec, &mut scratch, &mut out).unwrap();
+    assert!(scratch.last_parallel_used());
+
+    // Invalid k = 0 must reset last_parallel_used before returning error
+    let bad_k = QuerySpec {
+        k: 0,
+        ..ok_spec.clone()
+    };
+    assert!(matches!(
+        engine.query(&bad_k, &mut scratch, &mut out),
+        Err(QueryError::InvalidK)
+    ));
+    assert!(!scratch.last_parallel_used());
+
+    // Invalid missing principal must also reset last_parallel_used
+    let _ = engine.query(&ok_spec, &mut scratch, &mut out).unwrap();
+    assert!(scratch.last_parallel_used());
+    let bad_p = QuerySpec {
+        principal: None,
+        ..ok_spec
+    };
+    assert!(matches!(
+        engine.query(&bad_p, &mut scratch, &mut out),
+        Err(QueryError::MissingPrincipal)
+    ));
+    assert!(!scratch.last_parallel_used());
+}

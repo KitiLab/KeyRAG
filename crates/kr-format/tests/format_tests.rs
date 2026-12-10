@@ -341,6 +341,7 @@ fn test_mutation_fuzz() {
             let _ = seg.perms_public();
             let _ = seg.perms_group(10);
             let _ = seg.vec_i8_header();
+            let _ = seg.multi_vec_view();
             for idx in 0..seg.num_chunks().min(4) {
                 let _ = seg.doc_id(idx);
                 let _ = seg.text(idx);
@@ -441,4 +442,123 @@ fn test_raw_section_v1_1_roundtrip_and_fuzz() {
     bad[off] ^= 0xFF;
     let seg_bad = Segment::from_bytes(&bad).unwrap();
     assert!(seg_bad.verify_full().is_err());
+}
+
+#[test]
+fn test_multi_vec_section_33_roundtrip_compat_and_malformed() {
+    let build_mv = |with_hnsw: bool| {
+        let mut b = SegmentBuilder::new(8)
+            .fixed_time(7)
+            .fixed_id(9)
+            .with_multi_vectors(384, 16)
+            .unwrap();
+        let d0: Vec<f32> = (0..384 * 3).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect();
+        let d1: Vec<f32> = Vec::new(); // empty document
+        let d2: Vec<f32> = vec![0.0f32; 384]; // all-zero token vector
+        for (idx, (vecs, nt)) in [(&d0[..], 3usize), (&d1[..], 0usize), (&d2[..], 1usize)]
+            .into_iter()
+            .enumerate()
+        {
+            b.add_chunk(ChunkInput {
+                external_id: &format!("d{idx}"),
+                text: "body",
+                title: None,
+                token_count: nt as u32,
+                vector: None,
+                group_ids: &[],
+                is_public: true,
+                tombstoned: false,
+                columns: &[],
+            })
+            .unwrap();
+            b.add_doc_multi_vectors(vecs, nt).unwrap();
+        }
+        if with_hnsw {
+            b.add_raw_section(kr_format::SEC_HNSW, 0, 3, 16, vec![1, 2, 3, 4]);
+        }
+        b.build_to_vec().unwrap()
+    };
+
+    // Deterministic serialization
+    let b1 = build_mv(false);
+    let b2 = build_mv(false);
+    assert_eq!(b1, b2);
+
+    let seg = Segment::from_bytes(&b1).unwrap();
+    seg.verify_full().unwrap();
+    assert_eq!(seg.header().minor, 2);
+    let mv = seg.multi_vec_view().unwrap().unwrap();
+    assert_eq!(mv.header().version, 1);
+    assert_eq!(mv.header().dim, 384);
+    assert_eq!(mv.header().padded_dim, 384);
+    assert_eq!(mv.header().max_tokens_per_doc, 16);
+    assert_eq!(mv.header().num_chunks, 3);
+    assert_eq!(mv.header().total_tokens, 4);
+    assert_eq!(mv.doc_token_range(0).unwrap(), (0, 3));
+    assert_eq!(mv.doc_token_range(1).unwrap(), (3, 3));
+    assert_eq!(mv.doc_token_range(2).unwrap(), (3, 4));
+    assert_eq!(mv.doc_vecs_bytes(1).unwrap().len(), 0);
+    assert_eq!(mv.doc_vecs_bytes(0).unwrap().len(), 3 * 384);
+    assert!(mv.token_scale(3).unwrap() > 0.0);
+
+    // Combined HNSW (32) + MULTI_VEC (33) -> minor = 2
+    let b_both = build_mv(true);
+    let seg_both = Segment::from_bytes(&b_both).unwrap();
+    seg_both.verify_full().unwrap();
+    assert_eq!(seg_both.header().minor, 2);
+    assert!(seg_both.raw_section(kr_format::SEC_HNSW).is_some());
+    assert!(seg_both.multi_vec_view().unwrap().is_some());
+
+    // Malformed minor version (< 2 with SEC_MULTI_VEC) rejected
+    let mv_off = seg
+        .sections()
+        .iter()
+        .find(|e| e.sec_type == kr_format::SEC_MULTI_VEC)
+        .unwrap()
+        .offset as usize;
+
+    let mut bad_minor = b1.clone();
+    bad_minor[10] = 1;
+    bad_minor[11] = 0;
+    let hcrc = kr_format::crc32c(0, &bad_minor[..56]);
+    bad_minor[56..60].copy_from_slice(&hcrc.to_le_bytes());
+    assert!(Segment::from_bytes(&bad_minor).is_err());
+
+    // Malformed payloads: -128 component, NaN/0 scale, non-monotonic offsets, truncated
+    let mut bad_i8 = b1.clone();
+    let vecs_rel = 64 + 4 * 8 + 4 * 4;
+    bad_i8[mv_off + vecs_rel] = (-128i8) as u8;
+    let seg_bi8 = Segment::from_bytes(&bad_i8).unwrap();
+    assert!(seg_bi8.multi_vec_view().is_err());
+
+    let mut bad_scale = b1.clone();
+    let scales_rel = 64 + 4 * 8;
+    bad_scale[mv_off + scales_rel..mv_off + scales_rel + 4].copy_from_slice(&0.0f32.to_le_bytes());
+    let seg_bs = Segment::from_bytes(&bad_scale).unwrap();
+    assert!(seg_bs.multi_vec_view().is_err());
+
+    let mut bad_off = b1.clone();
+    bad_off[mv_off + 64 + 8..mv_off + 64 + 16].copy_from_slice(&5u64.to_le_bytes());
+    let seg_bo = Segment::from_bytes(&bad_off).unwrap();
+    assert!(seg_bo.multi_vec_view().is_err());
+
+    // Unknown optional section (e.g. type 34) skipped cleanly by Segment reader
+    let mut b_unk = SegmentBuilder::new(8).fixed_time(1).fixed_id(1);
+    b_unk
+        .add_chunk(ChunkInput {
+            external_id: "u0",
+            text: "t",
+            title: None,
+            token_count: 1,
+            vector: None,
+            group_ids: &[],
+            is_public: true,
+            tombstoned: false,
+            columns: &[],
+        })
+        .unwrap();
+    b_unk.add_raw_section(34, 0, 0, 0, vec![9, 9, 9]);
+    let seg_unk = Segment::from_bytes(&b_unk.build_to_vec().unwrap()).unwrap();
+    seg_unk.verify_full().unwrap();
+    assert!(seg_unk.multi_vec_view().unwrap().is_none());
 }

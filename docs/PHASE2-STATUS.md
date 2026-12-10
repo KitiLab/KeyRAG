@@ -1,7 +1,7 @@
 # Phase 2 Status
 
-- **Current Work Package:** WP-B reliability follow-up (Brief 215); WP-C is next
-- **Last Updated (UTC):** `2026-12-10T13:10:00Z`
+- **Current Work Package:** WP-C (Multi-vector storage & MaxSim kernel — Brief 201)
+- **Last Updated (UTC):** `2026-12-10T14:46:00Z`
 
 ## Work Package A Milestones (Complete)
 
@@ -20,7 +20,13 @@
 | WPB-02A: Candidate-depth exposure & NFCorpus investigation (Brief 212) | `phase2/brief-212-candidate-depth` | Merged (CI run `48537717128`) | `#56` | `b30dcd2be2b8dacc0404edd766e2928e95ba32a9` |
 | WPB-02B: Parallel lexical + dense retrieval (Brief 213) | `phase2/brief-213-parallel-retrieval` | Merged (CI run `48543921375`, 6/6 jobs pass) | `#57` | `6d5fc9af5cc1f66c5d42ee2510922e1bf9e24a97` |
 | WPB-03: Persisted block-max metadata investigation (Brief 214) | `phase2/brief-214-quantized-blockmax` | Merged (CI run `48547780542`, 6/6 jobs pass; retained 12B `f32` `SkipEntry`, no format change) | `#58` | `a385bd93179fcedaccecf0d84550ccf2cb80c716` |
-| WPB-04: Dense worker hardening & status reconciliation (Brief 215) | `phase2/brief-215-dense-worker-hardening` | Active | — | — |
+| WPB-04: Dense worker hardening & status reconciliation (Brief 215) | `phase2/brief-215-dense-worker-hardening` | Merged (CI run `48553568587`, 6/6 jobs pass) | `#59` | `5941b2a5dcf01ddf5e2ac705814440c2b20b1e6b` |
+
+## Work Package C Milestones
+
+| Milestone | Branch | Status | PR | Merge SHA (`main`) |
+| :--- | :--- | :--- | :--- | :--- |
+| WPC-01: Multi-vector section 33, token encoder & MaxSim kernel (Brief 201) | `phase2/brief-201-multivector-maxsim` | Active | — | — |
 
 ## D-001 Summary
 
@@ -31,8 +37,9 @@
 
 ```bash
 git checkout main && git pull --ff-only
-# Next: WP-C (per specs/phase2-design.md) after Brief 215 merges:
-#   - Update WPB-04 merge SHA in docs/PHASE2-STATUS.md
+# Current: WPC-01 (Brief 201: multi-vector section 33, token-level encoder output, MaxSim kernel)
+# Next after Brief 201 merges:
+#   - Update WPC-01 merge SHA in docs/PHASE2-STATUS.md
+#   - Proceed to Brief 205 (MaxSim reranker integration & quality/latency evaluation)
 #   - Run paired Linux KR-HW-1 benchmarks when a bench-ready Linux host is available
-#   - Proceed to WP-C deliverables
 ```

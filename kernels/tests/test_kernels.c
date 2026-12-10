@@ -569,7 +569,55 @@ int main(void) {
         }
     }
 
+    /* MaxSim edge cases + 1M randomized differential tests (KR-K04) */
+    {
+        /* Zero-token / zero-dim / single-token / odd-dim / -127..127 / varying scales */
+        int8_t dummy_q[64] = {0}, dummy_d[64] = {0};
+        float qsc_d[1] = {0.1f}, dsc_d[1] = {0.2f};
+        CHECK(kr_i8_maxsim_ref(dummy_q, qsc_d, 0, dummy_d, dsc_d, 1, 64) == 0.0f);
+        CHECK(kr_i8_maxsim_avx2(dummy_q, qsc_d, 0, dummy_d, dsc_d, 1, 64) == 0.0f);
+        CHECK(kr_i8_maxsim_ref(dummy_q, qsc_d, 1, dummy_d, dsc_d, 0, 64) == 0.0f);
+        CHECK(kr_i8_maxsim_avx2(dummy_q, qsc_d, 1, dummy_d, dsc_d, 0, 64) == 0.0f);
+        CHECK(kr_i8_maxsim_ref(dummy_q, qsc_d, 1, dummy_d, dsc_d, 1, 0) == 0.0f);
+        CHECK(kr_i8_maxsim_avx2(dummy_q, qsc_d, 1, dummy_d, dsc_d, 1, 0) == 0.0f);
+
+        /* Varying doc scales (proves per-token scales, not global scale) & max magnitude 127 */
+        int8_t mq[1 * 65], md[2 * 65];
+        for (size_t i = 0; i < 65; i++) {
+            mq[i] = (i % 2 == 0) ? 127 : -127;
+            md[i] = (i % 2 == 0) ? 127 : -127;
+            md[65 + i] = 1;
+        }
+        float qs1[1] = {0.5f};
+        float ds2[2] = {0.01f, 10.0f};
+        float r_ref = kr_i8_maxsim_ref(mq, qs1, 1, md, ds2, 2, 65);
+        float r_avx = kr_i8_maxsim_avx2(mq, qs1, 1, md, ds2, 2, 65);
+        CHECK(fabsf(r_ref - r_avx) <= 1e-6f);
+        CHECK(r_ref > 5.0f);
+
+        /* 1,000,000 randomized differential cases across odd/aligned dims and unaligned pointers */
+        size_t maxsim_iters = per_kernel;
+        int8_t qbuf[8 * 130], dbuf[8 * 130];
+        float qsb[8], dsb[8];
+        for (size_t c = 0; c < maxsim_iters; c++) {
+            size_t nq = 1 + (c % 4);
+            size_t nd = 1 + ((c >> 2) % 4);
+            size_t dim = (c % 5 == 0) ? 64 : ((c % 5 == 1) ? 128 : (1 + ((c >> 4) % 97)));
+            size_t mis_q = (c >> 1) & 3U;
+            size_t mis_d = (c >> 3) & 3U;
+            int8_t *qp = qbuf + mis_q;
+            int8_t *dp = dbuf + mis_d;
+            for (size_t i = 0; i < nq * dim; i++) qp[i] = (int8_t)((int32_t)(xr64() % 255) - 127);
+            for (size_t i = 0; i < nd * dim; i++) dp[i] = (int8_t)((int32_t)(xr64() % 255) - 127);
+            for (size_t i = 0; i < nq; i++) qsb[i] = 0.005f * (float)(1 + (xr64() % 40));
+            for (size_t i = 0; i < nd; i++) dsb[i] = 0.005f * (float)(1 + (xr64() % 40));
+            float sr = kr_i8_maxsim_ref(qp, qsb, nq, dp, dsb, nd, dim);
+            float sa = kr_i8_maxsim_avx2(qp, qsb, nq, dp, dsb, nd, dim);
+            CHECK(fabsf(sr - sa) <= 1e-5f + 1e-6f * fabsf(sr));
+        }
+    }
+
     printf("PASS kat=%zu per_kernel=%zu total_diff=%zu dense_s=%.2f elapsed_s=%.2f\n",
-           kat_count, per_kernel, per_kernel * 19, t_dense, now_s() - t_start);
+           kat_count, per_kernel, per_kernel * 20, t_dense, now_s() - t_start);
     return 0;
 }

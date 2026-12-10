@@ -456,3 +456,63 @@ void kr_sign_bits_avx2(
         if (src[i] > 0.0f) dst[i >> 3] |= (uint8_t)(1U << (i & 7U));
     }
 }
+
+/*
+ * Saturation proof: identical to i8_dot_one_avx2 (inputs in [-127, 127],
+ * -128 forbidden, so max pairwise sum in _mm256_maddubs_epi16 is
+ * 2 * 127 * 127 = 32258 <= INT16_MAX = 32767). Tail handles arbitrary
+ * non-64-aligned or odd dimensions bit-identically to kr_i8_maxsim_ref.
+ */
+static inline int32_t i8_dot_any_avx2(const int8_t * restrict q, const int8_t * restrict d, size_t dim) {
+    if ((dim & 63U) == 0U && dim >= 64U) {
+        return i8_dot_one_avx2(q, d, dim);
+    }
+    const __m256i ones = _mm256_set1_epi16(1);
+    __m256i acc = _mm256_setzero_si256();
+    size_t j = 0;
+    for (; j + 32 <= dim; j += 32) {
+        __m256i qv = _mm256_loadu_si256((const __m256i *)(const void *)(q + j));
+        __m256i dv = _mm256_loadu_si256((const __m256i *)(const void *)(d + j));
+        __m256i aq = _mm256_sign_epi8(qv, qv);
+        __m256i sd = _mm256_sign_epi8(dv, qv);
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(aq, sd), ones));
+    }
+    int32_t sum = hsum_epi32_avx2(acc);
+    for (; j < dim; j++) {
+        sum += (int32_t)q[j] * (int32_t)d[j];
+    }
+    return sum;
+}
+
+float kr_i8_maxsim_avx2(
+    const int8_t * restrict q_vecs,
+    const float * restrict q_scales,
+    size_t n_q,
+    const int8_t * restrict d_vecs,
+    const float * restrict d_scales,
+    size_t n_d,
+    size_t padded_dim
+) {
+    if (n_q == 0 || n_d == 0 || padded_dim == 0) {
+        return 0.0f;
+    }
+    double total = 0.0;
+    for (size_t qi = 0; qi < n_q; qi++) {
+        const int8_t *q = q_vecs + qi * padded_dim;
+        float qsc = q_scales[qi];
+        float best = -INFINITY;
+        for (size_t dj = 0; dj < n_d; dj++) {
+            const int8_t *d = d_vecs + dj * padded_dim;
+            if (dj + 2 < n_d) {
+                _mm_prefetch((const char *)(d_vecs + (dj + 2) * padded_dim), _MM_HINT_T0);
+            }
+            int32_t dot = i8_dot_any_avx2(q, d, padded_dim);
+            float sim = (float)dot * (qsc * d_scales[dj]);
+            if (sim > best) {
+                best = sim;
+            }
+        }
+        total += (double)best;
+    }
+    return (float)total;
+}

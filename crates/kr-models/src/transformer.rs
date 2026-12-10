@@ -565,6 +565,122 @@ impl SmallTransformerEncoder {
         self.encode_ids_inner(input_ids, attention_mask, scratch, out_f32)
     }
 
+    /// Encode `text` into per-token final hidden-state vectors (`out_f32`, capacity >= `max_tokens * hidden_size`).
+    ///
+    /// - Padding tokens are never emitted.
+    /// - When `include_special_tokens == false`, `[CLS]` (index 0) and trailing `[SEP]` are excluded.
+    /// - At most `max_tokens` vectors are written deterministically in token order; returns the count written.
+    /// - When `normalize_tokens == true`, each token vector is individually L2-normalized; otherwise raw hidden states are returned.
+    /// - Zero heap allocations after `TransformerScratch` warm-up.
+    ///
+    /// Note: `all-MiniLM-L6-v2` was trained for mean-pooled sentence embeddings, not late interaction;
+    /// token-level outputs are experimental until evaluated in Brief 205.
+    pub fn encode_token_vectors_f32(
+        &self,
+        text: &str,
+        max_tokens: usize,
+        include_special_tokens: bool,
+        normalize_tokens: bool,
+        scratch: &mut TransformerScratch,
+        out_f32: &mut [f32],
+    ) -> Result<usize, FormatError> {
+        let mut ids = std::mem::take(&mut scratch.token_ids);
+        self.tokenizer.encode_with_cls_sep(
+            text,
+            self.config.max_seq_length,
+            &mut scratch.wp,
+            &mut ids,
+        );
+        let res = self.encode_token_ids_vectors_inner(
+            &ids,
+            None,
+            max_tokens,
+            include_special_tokens,
+            normalize_tokens,
+            scratch,
+            out_f32,
+        );
+        scratch.token_ids = ids;
+        res
+    }
+
+    /// Encode pre-tokenized `input_ids` with optional `attention_mask` (`1` = valid, `0` = pad) into
+    /// per-token final hidden states (`out_f32`, capacity >= `max_tokens * hidden_size`).
+    /// Padding positions (`attention_mask[t] == 0`) are never returned.
+    pub fn encode_token_ids_vectors_f32(
+        &self,
+        input_ids: &[u32],
+        attention_mask: Option<&[u8]>,
+        max_tokens: usize,
+        normalize_tokens: bool,
+        scratch: &mut TransformerScratch,
+        out_f32: &mut [f32],
+    ) -> Result<usize, FormatError> {
+        self.encode_token_ids_vectors_inner(
+            input_ids,
+            attention_mask,
+            max_tokens,
+            true,
+            normalize_tokens,
+            scratch,
+            out_f32,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_token_ids_vectors_inner(
+        &self,
+        input_ids: &[u32],
+        attention_mask: Option<&[u8]>,
+        max_tokens: usize,
+        include_special_tokens: bool,
+        normalize_tokens: bool,
+        scratch: &mut TransformerScratch,
+        out_f32: &mut [f32],
+    ) -> Result<usize, FormatError> {
+        let h = self.config.hidden_size;
+        let needed = max_tokens.checked_mul(h).ok_or(FormatError::InvalidInput(
+            "max_tokens * hidden_size overflow",
+        ))?;
+        if out_f32.len() < needed {
+            return Err(FormatError::InvalidInput(
+                "out_f32 length < max_tokens * hidden_size",
+            ));
+        }
+        let seq_len = self.run_layers_into_scratch(input_ids, attention_mask, scratch)?;
+        if max_tokens == 0 {
+            return Ok(0);
+        }
+        let (start_t, end_t) = if !include_special_tokens && seq_len >= 2 {
+            (1usize, seq_len - 1)
+        } else {
+            (0usize, seq_len)
+        };
+        let mut written = 0usize;
+        for t in start_t..end_t {
+            if written >= max_tokens {
+                break;
+            }
+            if let Some(m) = attention_mask {
+                if m[t] == 0 {
+                    continue;
+                }
+            }
+            let src = &scratch.hidden[t * h..(t + 1) * h];
+            let dst = &mut out_f32[written * h..(written + 1) * h];
+            dst.copy_from_slice(src);
+            if normalize_tokens {
+                let norm_sq: f32 = dst.iter().map(|&v| v * v).sum();
+                let inv_norm = 1.0f32 / norm_sq.sqrt().max(1e-12);
+                for o in dst.iter_mut() {
+                    *o *= inv_norm;
+                }
+            }
+            written += 1;
+        }
+        Ok(written)
+    }
+
     fn encode_ids_inner(
         &self,
         input_ids: &[u32],
@@ -576,6 +692,46 @@ impl SmallTransformerEncoder {
         if out_f32.len() != h {
             return Err(FormatError::InvalidInput("out_f32 length != hidden_size"));
         }
+        let seq_len = self.run_layers_into_scratch(input_ids, attention_mask, scratch)?;
+
+        // 3. Mean pooling over valid tokens
+        out_f32.fill(0.0);
+        let mut valid_count = 0.0f32;
+        for t in 0..seq_len {
+            if let Some(m) = attention_mask {
+                if m[t] == 0 {
+                    continue;
+                }
+            }
+            valid_count += 1.0;
+            let row = &scratch.hidden[t * h..(t + 1) * h];
+            for (o, &v) in out_f32.iter_mut().zip(row.iter()) {
+                *o += v;
+            }
+        }
+        if valid_count > 0.0 {
+            let inv = 1.0 / valid_count;
+            for o in out_f32.iter_mut() {
+                *o *= inv;
+            }
+        }
+
+        // 4. L2 normalization
+        let norm_sq: f32 = out_f32.iter().map(|&v| v * v).sum();
+        let inv_norm = 1.0f32 / norm_sq.sqrt().max(1e-12);
+        for o in out_f32.iter_mut() {
+            *o *= inv_norm;
+        }
+        Ok(())
+    }
+
+    fn run_layers_into_scratch(
+        &self,
+        input_ids: &[u32],
+        attention_mask: Option<&[u8]>,
+        scratch: &mut TransformerScratch,
+    ) -> Result<usize, FormatError> {
+        let h = self.config.hidden_size;
         let seq_len = input_ids.len();
         if seq_len == 0 || seq_len > self.config.max_seq_length {
             return Err(FormatError::InvalidInput(
@@ -743,35 +899,7 @@ impl SmallTransformerEncoder {
             .map_err(|_| FormatError::SectionMalformed("ln2 failed"))?;
         }
 
-        // 3. Mean pooling over valid tokens
-        out_f32.fill(0.0);
-        let mut valid_count = 0.0f32;
-        for t in 0..seq_len {
-            if let Some(m) = attention_mask {
-                if m[t] == 0 {
-                    continue;
-                }
-            }
-            valid_count += 1.0;
-            let row = &scratch.hidden[t * h..(t + 1) * h];
-            for (o, &v) in out_f32.iter_mut().zip(row.iter()) {
-                *o += v;
-            }
-        }
-        if valid_count > 0.0 {
-            let inv = 1.0 / valid_count;
-            for o in out_f32.iter_mut() {
-                *o *= inv;
-            }
-        }
-
-        // 4. L2 normalization
-        let norm_sq: f32 = out_f32.iter().map(|&v| v * v).sum();
-        let inv_norm = 1.0f32 / norm_sq.sqrt().max(1e-12);
-        for o in out_f32.iter_mut() {
-            *o *= inv_norm;
-        }
-        Ok(())
+        Ok(seq_len)
     }
 }
 

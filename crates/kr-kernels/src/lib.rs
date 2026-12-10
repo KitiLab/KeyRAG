@@ -207,6 +207,15 @@ mod ffi {
             head_dim: usize,
             scale: f32,
         );
+        pub fn kr_i8_maxsim(
+            q_vecs: *const i8,
+            q_scales: *const f32,
+            n_q: usize,
+            d_vecs: *const i8,
+            d_scales: *const f32,
+            n_d: usize,
+            padded_dim: usize,
+        ) -> f32;
     }
 }
 
@@ -1417,4 +1426,184 @@ pub fn f32_sdpa(
         }
     }
     Ok(())
+}
+
+/// Scalar reference MaxSim over quantized int8 token vectors (`[-127, 127]`) with per-token f32 scales.
+pub fn i8_maxsim_scalar_ref(
+    q_vecs: &[i8],
+    q_scales: &[f32],
+    n_q: usize,
+    d_vecs: &[i8],
+    d_scales: &[f32],
+    n_d: usize,
+    padded_dim: usize,
+) -> Result<f32, KernelError> {
+    if n_q == 0 || n_d == 0 || padded_dim == 0 {
+        return Ok(0.0);
+    }
+    let q_need = n_q
+        .checked_mul(padded_dim)
+        .ok_or(KernelError::InvalidLength("q_vecs overflow"))?;
+    let d_need = n_d
+        .checked_mul(padded_dim)
+        .ok_or(KernelError::InvalidLength("d_vecs overflow"))?;
+    if q_vecs.len() < q_need
+        || q_scales.len() < n_q
+        || d_vecs.len() < d_need
+        || d_scales.len() < n_d
+    {
+        return Err(KernelError::BufferTooSmall("maxsim input slice too small"));
+    }
+    if q_vecs[..q_need].contains(&i8::MIN) || d_vecs[..d_need].contains(&i8::MIN) {
+        return Err(KernelError::InvalidLength(
+            "int8 -128 is forbidden in maxsim",
+        ));
+    }
+    if q_scales[..n_q].iter().any(|&s| !s.is_finite() || s <= 0.0)
+        || d_scales[..n_d].iter().any(|&s| !s.is_finite() || s <= 0.0)
+    {
+        return Err(KernelError::InvalidLength("invalid maxsim scale"));
+    }
+
+    let mut total = 0.0f64;
+    for qi in 0..n_q {
+        let q = &q_vecs[qi * padded_dim..(qi + 1) * padded_dim];
+        let qsc = q_scales[qi];
+        let mut best = f32::NEG_INFINITY;
+        for dj in 0..n_d {
+            let d = &d_vecs[dj * padded_dim..(dj + 1) * padded_dim];
+            let mut dot = 0i32;
+            for k in 0..padded_dim {
+                dot += i32::from(q[k]) * i32::from(d[k]);
+            }
+            let sim = (dot as f32) * (qsc * d_scales[dj]);
+            if sim > best {
+                best = sim;
+            }
+        }
+        total += f64::from(best);
+    }
+    Ok(total as f32)
+}
+
+/// Computes `MaxSim(Q, D) = sum_i max_j dot(q_i, d_j)` with runtime ISA dispatch (AVX2/scalar).
+pub fn i8_maxsim(
+    q_vecs: &[i8],
+    q_scales: &[f32],
+    n_q: usize,
+    d_vecs: &[i8],
+    d_scales: &[f32],
+    n_d: usize,
+    padded_dim: usize,
+) -> Result<f32, KernelError> {
+    if n_q == 0 || n_d == 0 || padded_dim == 0 {
+        return Ok(0.0);
+    }
+    let q_need = n_q
+        .checked_mul(padded_dim)
+        .ok_or(KernelError::InvalidLength("q_vecs overflow"))?;
+    let d_need = n_d
+        .checked_mul(padded_dim)
+        .ok_or(KernelError::InvalidLength("d_vecs overflow"))?;
+    if q_vecs.len() < q_need
+        || q_scales.len() < n_q
+        || d_vecs.len() < d_need
+        || d_scales.len() < n_d
+    {
+        return Err(KernelError::BufferTooSmall("maxsim input slice too small"));
+    }
+    if q_vecs[..q_need].contains(&i8::MIN) || d_vecs[..d_need].contains(&i8::MIN) {
+        return Err(KernelError::InvalidLength(
+            "int8 -128 is forbidden in maxsim",
+        ));
+    }
+    if q_scales[..n_q].iter().any(|&s| !s.is_finite() || s <= 0.0)
+        || d_scales[..n_d].iter().any(|&s| !s.is_finite() || s <= 0.0)
+    {
+        return Err(KernelError::InvalidLength("invalid maxsim scale"));
+    }
+
+    #[cfg(not(miri))]
+    {
+        ffi::ensure_init();
+        // SAFETY: All slice bounds (q_need, n_q, d_need, n_d) and [-127, 127] range are validated above.
+        Ok(unsafe {
+            ffi::kr_i8_maxsim(
+                q_vecs.as_ptr(),
+                q_scales.as_ptr(),
+                n_q,
+                d_vecs.as_ptr(),
+                d_scales.as_ptr(),
+                n_d,
+                padded_dim,
+            )
+        })
+    }
+    #[cfg(miri)]
+    {
+        i8_maxsim_scalar_ref(q_vecs, q_scales, n_q, d_vecs, d_scales, n_d, padded_dim)
+    }
+}
+
+/// Zero-copy `i8_maxsim` accepting raw `&[u8]` document token bytes (as stored in section 33).
+pub fn i8_maxsim_bytes(
+    q_vecs: &[i8],
+    q_scales: &[f32],
+    n_q: usize,
+    d_vecs_u8: &[u8],
+    d_scales: &[f32],
+    n_d: usize,
+    padded_dim: usize,
+) -> Result<f32, KernelError> {
+    if n_q == 0 || n_d == 0 || padded_dim == 0 {
+        return Ok(0.0);
+    }
+    let d_need = n_d
+        .checked_mul(padded_dim)
+        .ok_or(KernelError::InvalidLength("d_vecs overflow"))?;
+    if d_vecs_u8.len() < d_need {
+        return Err(KernelError::BufferTooSmall("d_vecs_u8 too small"));
+    }
+    // SAFETY: u8 and i8 have identical size (1) and alignment (1); i8_maxsim validates [-127, 127] range.
+    let d_vecs_i8 =
+        unsafe { std::slice::from_raw_parts(d_vecs_u8.as_ptr() as *const i8, d_vecs_u8.len()) };
+    i8_maxsim(q_vecs, q_scales, n_q, d_vecs_i8, d_scales, n_d, padded_dim)
+}
+
+#[cfg(test)]
+mod maxsim_tests {
+    use super::*;
+
+    #[test]
+    fn test_maxsim_edge_cases_and_parity() {
+        assert_eq!(i8_maxsim(&[], &[], 0, &[1], &[1.0], 1, 64).unwrap(), 0.0);
+        assert_eq!(i8_maxsim(&[1], &[1.0], 1, &[], &[], 0, 64).unwrap(), 0.0);
+        assert_eq!(i8_maxsim(&[1], &[1.0], 1, &[1], &[1.0], 1, 0).unwrap(), 0.0);
+
+        // -128 forbidden
+        assert!(i8_maxsim(&[-128], &[1.0], 1, &[1], &[1.0], 1, 1).is_err());
+        assert!(i8_maxsim(&[1], &[1.0], 1, &[-128], &[1.0], 1, 1).is_err());
+        // Invalid scales rejected
+        assert!(i8_maxsim(&[1], &[0.0], 1, &[1], &[1.0], 1, 1).is_err());
+        assert!(i8_maxsim(&[1], &[f32::NAN], 1, &[1], &[1.0], 1, 1).is_err());
+
+        // Differential parity vs scalar reference across odd & padded dims + varying scales
+        let q: Vec<i8> = (0..3 * 65)
+            .map(|i| ((i * 17) % 255) as i8)
+            .map(|x| if x == -128 { 0 } else { x })
+            .collect();
+        let d: Vec<i8> = (0..5 * 65)
+            .map(|i| ((i * 31) % 255) as i8)
+            .map(|x| if x == -128 { 0 } else { x })
+            .collect();
+        let qs = [0.05f32, 0.2, 0.7];
+        let ds = [0.01f32, 0.3, 0.9, 0.02, 0.5];
+        let got = i8_maxsim(&q, &qs, 3, &d, &ds, 5, 65).unwrap();
+        let exp = i8_maxsim_scalar_ref(&q, &qs, 3, &d, &ds, 5, 65).unwrap();
+        assert!((got - exp).abs() <= 1e-5, "got={got} exp={exp}");
+
+        let d_u8: Vec<u8> = d.iter().map(|&x| x as u8).collect();
+        let got_b = i8_maxsim_bytes(&q, &qs, 3, &d_u8, &ds, 5, 65).unwrap();
+        assert!((got_b - exp).abs() <= 1e-5);
+    }
 }

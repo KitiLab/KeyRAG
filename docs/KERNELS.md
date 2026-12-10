@@ -130,3 +130,9 @@
 | `quantize_i8_384` | 1 KiB | 3.42 | 2.468 |
 | `sign_bits_384` | 1 KiB | 46.69 | 0.181 |
 | `topk_threshold_filter_128` | 1 KiB | 7.69 | 2.196 |
+
+## Multi-Vector MaxSim (`kr_i8_maxsim`, Brief 201)
+
+- Signature: `kr_i8_maxsim(q_vecs, q_scales, n_q, d_vecs, d_scales, n_d, padded_dim) -> f32`
+- Inputs constrained to `[-127, 127]` (`-128` forbidden); per-token positive finite `f32` scales applied independently per `(q_i, d_j)` pair; `f64` sum across query tokens; returns `0.0f` when `n_q == 0 || n_d == 0 || padded_dim == 0`.
+- AVX2 uses `_mm256_sign_epi8` + `_mm256_maddubs_epi16` (max pairwise sum `2 * 127 * 127 = 32258 <= INT16_MAX`, zero saturation) + scalar tail for non-64-aligned or odd dimensions; 1,000,000 randomized differential cases match `kr_i8_maxsim_ref` within `1e-5 + 1e-6 * |ref|`.

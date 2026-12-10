@@ -145,6 +145,17 @@ void kr_f32_softmax(const float * x, float * out, size_t rows, size_t cols);
 void kr_f32_gelu(const float * x, float * out, size_t len);
 void kr_f32_sdpa(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale);
 
+/* Multi-vector MaxSim kernel (Brief 201) */
+float kr_i8_maxsim(
+    const int8_t * restrict q_vecs,
+    const float * restrict q_scales,
+    size_t n_q,
+    const int8_t * restrict d_vecs,
+    const float * restrict d_scales,
+    size_t n_d,
+    size_t padded_dim
+);
+
 #ifdef __cplusplus
 }
 #endif
