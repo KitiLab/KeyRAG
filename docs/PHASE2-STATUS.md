@@ -1,7 +1,7 @@
 # Phase 2 Status
 
 - **Current Work Package:** WP-B (Lexical speed debt per ADR-0009)
-- **Last Updated (UTC):** `2026-12-10T09:52:00Z`
+- **Last Updated (UTC):** `2026-12-10T12:33:00Z`
 
 ## Work Package A Milestones (Complete)
 
@@ -18,19 +18,20 @@
 | :--- | :--- | :--- | :--- | :--- |
 | WPB-01: BM25 init & windowed block-max eval (Brief 211) | `phase2/brief-211-bm25-init` | Merged (CI run `48524073835`) | `#55` | `f487fadb30b9c071ff0b7872c967f0158f423b8d` |
 | WPB-02A: Candidate-depth exposure & NFCorpus investigation (Brief 212) | `phase2/brief-212-candidate-depth` | Merged (CI run `48537717128`) | `#56` | `b30dcd2be2b8dacc0404edd766e2928e95ba32a9` |
-| WPB-02B: Parallel lexical + dense retrieval (Brief 213) | `phase2/brief-213-parallel-retrieval` | Active | — | — |
+| WPB-02B: Parallel lexical + dense retrieval (Brief 213) | `phase2/brief-213-parallel-retrieval` | Merged (CI run `48543921375`, 6/6 jobs pass) | `#57` | `6d5fc9af5cc1f66c5d42ee2510922e1bf9e24a97` |
+| WPB-03: Persisted block-max metadata investigation (Brief 214) | `phase2/brief-214-quantized-blockmax` | Retained `f32` `SkipEntry` (in PR) | — | — |
 
 ## D-001 Summary
 
 - **Decision:** [ADR-0010](decisions/0010-encoder-strategy.md) — **OPEN** (no eligible candidate selected; FiQA not regenerated).
 - `KR-HW-1` official Linux measurements remain **NOT MEASURED / BLOCKED** on macOS.
 
-## Resume Instructions for WPB-03
+## Resume Instructions for WP-C
 
 ```bash
 git checkout main && git pull --ff-only
-# Next: WPB-03 / WP-C:
-#   - Update WPB-02B merge SHA in docs/PHASE2-STATUS.md
-#   - Run paired Linux KR-HW-1 benchmarks (threads=1 vs threads=2) when Linux bench host is available
-#   - Proceed to WP-C (or remaining quantized block-max work if needed after KR-HW-1 evaluation)
+# Next: WP-C (per specs/phase2-design.md):
+#   - Update WPB-03 merge SHA in docs/PHASE2-STATUS.md
+#   - Run paired Linux KR-HW-1 benchmarks when a bench-ready Linux host is available
+#   - Proceed to WP-C deliverables
 ```
