@@ -51,7 +51,11 @@ pub struct QuerySpec<'a> {
     pub principal: Option<&'a [u64]>,
     pub k: usize,
     pub mode: SearchMode,
+    /// Per-segment lexical candidate depth (`lexical_candidates.max(k)` requested per segment,
+    /// then merged and globally truncated to `lexical_candidates.max(k)` before RRF).
     pub lexical_candidates: usize,
+    /// Per-segment dense candidate depth (`dense_candidates.max(k)` requested per segment,
+    /// then merged and globally truncated to `dense_candidates.max(k)` before RRF).
     pub dense_candidates: usize,
     pub w_lexical: f32,
     pub w_dense: f32,
@@ -865,6 +869,11 @@ impl Engine {
         if scratch.dense_global.len() > dense_cap {
             scratch.dense_global.truncate(dense_cap);
         }
+        scratch.trace.record(
+            TraceStage::CandidateMerge,
+            scratch.lex_global.len() as u32,
+            scratch.dense_global.len() as u32,
+        );
 
         scratch.rrf_entries.clear();
         for (idx, c) in scratch.lex_global.iter().enumerate() {

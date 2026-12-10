@@ -249,3 +249,89 @@ fn adapter_error_paths_return_clean_errors() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn adapter_candidate_depth_and_threads_validation_e2e() {
+    let dir = scratch("cand_threads");
+    let corpus_path = dir.join("corpus.jsonl");
+    let queries_path = dir.join("queries.jsonl");
+    let out_dir = dir.join("out");
+    fs::write(
+        &corpus_path,
+        "{\"_id\":\"d1\",\"text\":\"alpha beta\"}\n{\"_id\":\"d2\",\"text\":\"alpha gamma\"}\n",
+    )
+    .unwrap();
+    fs::write(&queries_path, "{\"_id\":\"q1\",\"text\":\"alpha\"}\n").unwrap();
+
+    for (label, bad_cfg, needle) in [
+        (
+            "zero_lex",
+            r#"{"mode":"lexical","vectors":"none","lexical_candidates":0}"#,
+            "lexical_candidates",
+        ),
+        (
+            "zero_dense",
+            r#"{"mode":"lexical","vectors":"none","dense_candidates":0}"#,
+            "dense_candidates",
+        ),
+        (
+            "threads_2",
+            r#"{"mode":"lexical","vectors":"none","threads":2}"#,
+            "threads=2",
+        ),
+    ] {
+        let r = drive_adapter(
+            &dir,
+            &[
+                format!(
+                    r#"{{"id":1,"cmd":"load_corpus","path":"{}"}}"#,
+                    corpus_path.display()
+                ),
+                format!(
+                    r#"{{"id":2,"cmd":"build","seed":1,"scratch_dir":"{}","config":{bad_cfg}}}"#,
+                    dir.join(label).display()
+                ),
+            ],
+        );
+        assert_eq!(r.len(), 2, "{label}");
+        assert_eq!(
+            r[1].get("ok").and_then(JsonValue::as_bool),
+            Some(false),
+            "{label}"
+        );
+        assert!(
+            r[1].get("error")
+                .and_then(JsonValue::as_str)
+                .unwrap()
+                .contains(needle),
+            "{label}: {:?}",
+            r[1]
+        );
+    }
+
+    let ok_resps = drive_adapter(
+        &dir,
+        &[
+            format!(
+                r#"{{"id":1,"cmd":"load_corpus","path":"{}"}}"#,
+                corpus_path.display()
+            ),
+            format!(
+                r#"{{"id":2,"cmd":"build","seed":1,"scratch_dir":"{}","config":{{"mode":"lexical","vectors":"none","lexical_candidates":150,"dense_candidates":120,"threads":1}}}}"#,
+                dir.join("ok_run").display()
+            ),
+            format!(
+                r#"{{"id":3,"cmd":"query_batch","queries_path":"{}","k":2,"warmup_passes":0,"timed_passes":1,"out_dir":"{}"}}"#,
+                queries_path.display(),
+                out_dir.display()
+            ),
+            r#"{"id":4,"cmd":"shutdown"}"#.to_string(),
+        ],
+    );
+    assert_eq!(ok_resps.len(), 4);
+    for r in &ok_resps {
+        assert_eq!(r.get("ok").and_then(JsonValue::as_bool), Some(true));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

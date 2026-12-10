@@ -13,6 +13,8 @@
     "hnsw_ef": 64,
     "w_lexical": 1.0,
     "w_dense": 1.0,
+    "lexical_candidates": 100,
+    "dense_candidates": 100,
     "threads": 1,
     "dimension": 384
   },

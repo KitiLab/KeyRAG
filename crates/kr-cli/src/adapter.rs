@@ -57,6 +57,8 @@ struct AdapterConfig {
     hnsw_ef: usize,
     w_lexical: f32,
     w_dense: f32,
+    lexical_candidates: usize,
+    dense_candidates: usize,
     threads: usize,
 }
 
@@ -75,6 +77,8 @@ impl Default for AdapterConfig {
             hnsw_ef: 64,
             w_lexical: 1.0,
             w_dense: 1.0,
+            lexical_candidates: 100,
+            dense_candidates: 100,
             threads: 1,
         }
     }
@@ -219,6 +223,19 @@ fn sha256_file_hex(path: &Path) -> Result<String, CliError> {
     Ok(out)
 }
 
+/// Parses a strict positive integer JSON value (rejects floats, strings, <= 0).
+fn parse_positive_int(v: &JsonValue, key: &str) -> Result<usize, CliError> {
+    let f = v
+        .as_f64()
+        .ok_or_else(|| CliError::Data(format!("config.{key} must be a positive integer")))?;
+    if !f.is_finite() || f.fract() != 0.0 || f < 1.0 || f > (i64::MAX as f64) {
+        return Err(CliError::Data(format!(
+            "config.{key} must be a positive integer >= 1"
+        )));
+    }
+    Ok(f as usize)
+}
+
 fn apply_config(cfg: &mut AdapterConfig, value: &JsonValue) -> Result<(), CliError> {
     if value.as_object().is_none() {
         return Err(CliError::Data("config must be a JSON object".to_string()));
@@ -328,14 +345,20 @@ fn apply_config(cfg: &mut AdapterConfig, value: &JsonValue) -> Result<(), CliErr
             .ok_or_else(|| CliError::Data("config.w_dense must be a number".to_string()))?
             as f32;
     }
+    if let Some(v) = value.get("lexical_candidates") {
+        cfg.lexical_candidates = parse_positive_int(v, "lexical_candidates")?;
+    }
+    if let Some(v) = value.get("dense_candidates") {
+        cfg.dense_candidates = parse_positive_int(v, "dense_candidates")?;
+    }
     if let Some(v) = value.get("threads") {
-        let t = v
-            .as_i64()
-            .ok_or_else(|| CliError::Data("config.threads must be an integer".to_string()))?;
-        if t < 1 {
-            return Err(CliError::Data("config.threads must be >= 1".to_string()));
+        let t = parse_positive_int(v, "threads")?;
+        if t != 1 {
+            return Err(CliError::Data(format!(
+                "config.threads={t} is not supported; engine query execution is single-threaded (threads=1 only)"
+            )));
         }
-        cfg.threads = t as usize;
+        cfg.threads = t;
     }
     Ok(())
 }
@@ -829,6 +852,8 @@ fn handle(
                         principal: None,
                         k,
                         mode: cfg.mode,
+                        lexical_candidates: cfg.lexical_candidates,
+                        dense_candidates: cfg.dense_candidates,
                         w_lexical: cfg.w_lexical,
                         w_dense: cfg.w_dense,
                         ..Default::default()
@@ -887,5 +912,47 @@ fn handle(
         }
         "shutdown" => Ok(response(id, true)),
         other => Err(CliError::Data(format!("unknown command '{other}'"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_config_defaults_and_candidate_depth_validation() {
+        let mut cfg = AdapterConfig::default();
+        assert_eq!(cfg.lexical_candidates, 100);
+        assert_eq!(cfg.dense_candidates, 100);
+        assert_eq!(cfg.threads, 1);
+
+        let valid = kr_ingest::parse_json(
+            r#"{"lexical_candidates": 200, "dense_candidates": 150, "threads": 1}"#,
+        )
+        .unwrap();
+        apply_config(&mut cfg, &valid).unwrap();
+        assert_eq!(cfg.lexical_candidates, 200);
+        assert_eq!(cfg.dense_candidates, 150);
+        assert_eq!(cfg.threads, 1);
+
+        for bad in [
+            r#"{"lexical_candidates": 0}"#,
+            r#"{"lexical_candidates": -5}"#,
+            r#"{"lexical_candidates": 12.5}"#,
+            r#"{"lexical_candidates": "100"}"#,
+            r#"{"dense_candidates": 0}"#,
+            r#"{"dense_candidates": -1}"#,
+            r#"{"dense_candidates": 1.5}"#,
+            r#"{"dense_candidates": true}"#,
+            r#"{"threads": 0}"#,
+            r#"{"threads": 2}"#,
+        ] {
+            let mut c = AdapterConfig::default();
+            let v = kr_ingest::parse_json(bad).unwrap();
+            assert!(
+                apply_config(&mut c, &v).is_err(),
+                "expected error for {bad}"
+            );
+        }
     }
 }

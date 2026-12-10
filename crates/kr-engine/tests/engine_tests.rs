@@ -426,3 +426,261 @@ fn test_zero_heap_allocations_on_query_hot_path() {
         "expected 0 heap allocations on hot query path, got {allocs}"
     );
 }
+
+fn brute_force_multisegment_query(
+    segs_docs: &[Vec<SynthDoc>],
+    spec: &QuerySpec<'_>,
+    dim: usize,
+) -> Vec<(String, f32)> {
+    let n_docs: f64 = segs_docs.iter().map(|d| d.len()).sum::<usize>() as f64;
+    let total_toks: usize = segs_docs
+        .iter()
+        .flat_map(|d| d.iter())
+        .map(|d| d.tokens.len())
+        .sum();
+    let avgdl = total_toks as f64 / n_docs.max(1.0);
+    let k1 = 1.2f32;
+    let b = 0.75f32;
+    let c0 = k1 * (1.0 - b);
+    let c1 = if avgdl > 0.0 {
+        (f64::from(k1) * f64::from(b) / avgdl) as f32
+    } else {
+        0.0
+    };
+
+    let allowed: Vec<Vec<bool>> = segs_docs
+        .iter()
+        .map(|docs| {
+            docs.iter()
+                .map(|d| {
+                    if d.tombstoned {
+                        return false;
+                    }
+                    if let Some(p) = spec.principal {
+                        if !d.is_public && !d.groups.iter().any(|g| p.contains(g)) {
+                            return false;
+                        }
+                    }
+                    for f in spec.filters {
+                        match f {
+                            Filter::I64Eq { value, .. } if d.rank_val != *value => return false,
+                            Filter::I64Range { min, max, .. }
+                                if d.rank_val < *min || d.rank_val > *max =>
+                            {
+                                return false
+                            }
+                            Filter::CategoricalEq { value, .. } if d.cat_val != *value => {
+                                return false
+                            }
+                            _ => {}
+                        }
+                    }
+                    true
+                })
+                .collect()
+        })
+        .collect();
+
+    let lex_cap = spec.lexical_candidates.max(spec.k);
+    let mut lex_global: Vec<(usize, usize, f32)> = Vec::new();
+    if matches!(spec.mode, SearchMode::Hybrid | SearchMode::Lexical) && !spec.text.is_empty() {
+        let qtoks = kr_models::analyzer::analyze_to_vec(spec.text);
+        let mut qmerged: BTreeMap<String, usize> = BTreeMap::new();
+        for t in qtoks {
+            *qmerged.entry(t).or_insert(0) += 1;
+        }
+        let mut dfs: BTreeMap<String, usize> = BTreeMap::new();
+        for qt in qmerged.keys() {
+            let df = segs_docs
+                .iter()
+                .flat_map(|docs| docs.iter())
+                .filter(|d| d.tokens.iter().any(|t| t == qt))
+                .count();
+            dfs.insert(qt.clone(), df);
+        }
+        for (seg_idx, docs) in segs_docs.iter().enumerate() {
+            let mut seg_cands: Vec<(usize, f32)> = Vec::new();
+            for (local_id, d) in docs.iter().enumerate() {
+                if !allowed[seg_idx][local_id] {
+                    continue;
+                }
+                let mut sc = 0.0f64;
+                let mut hit = false;
+                for (qt, &qtf) in &qmerged {
+                    let df = dfs[qt];
+                    if df == 0 {
+                        continue;
+                    }
+                    let tf = d.tokens.iter().filter(|t| *t == qt).count();
+                    if tf > 0 {
+                        let idf =
+                            (1.0 + (n_docs - df as f64 + 0.5) / (df as f64 + 0.5)).ln() as f32;
+                        let w = (qtf as f32) * idf * (k1 + 1.0);
+                        let tf_f = tf as f32;
+                        let dl_f = d.tokens.len() as f32;
+                        sc += f64::from(w * tf_f / (tf_f + c0 + c1 * dl_f));
+                        hit = true;
+                    }
+                }
+                if hit {
+                    seg_cands.push((local_id, sc as f32));
+                }
+            }
+            seg_cands.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            seg_cands.truncate(lex_cap);
+            for (local_id, sc) in seg_cands {
+                lex_global.push((seg_idx, local_id, sc));
+            }
+        }
+        lex_global.sort_by(|a, b| {
+            b.2.total_cmp(&a.2)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        lex_global.truncate(lex_cap);
+    }
+
+    let dense_cap = spec.dense_candidates.max(spec.k);
+    let mut dense_global: Vec<(usize, usize, f32)> = Vec::new();
+    if matches!(spec.mode, SearchMode::Hybrid | SearchMode::Dense) {
+        if let Some(qv) = spec.query_vector {
+            let mut qi8 = vec![0i8; dim];
+            let qscale = kr_index::dense::quantize_query_i8(qv, dim, &mut qi8);
+            for (seg_idx, docs) in segs_docs.iter().enumerate() {
+                let mut seg_cands: Vec<(usize, f32)> = Vec::new();
+                for (local_id, d) in docs.iter().enumerate() {
+                    if !allowed[seg_idx][local_id] {
+                        continue;
+                    }
+                    let mut di8 = vec![0i8; dim];
+                    let dscale = kr_index::dense::quantize_query_i8(&d.vec, dim, &mut di8);
+                    let acc: i32 = qi8
+                        .iter()
+                        .zip(di8.iter())
+                        .map(|(&a, &b)| i32::from(a) * i32::from(b))
+                        .sum();
+                    seg_cands.push((local_id, (acc as f32) * (qscale * dscale)));
+                }
+                seg_cands.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                seg_cands.truncate(dense_cap);
+                for (local_id, sc) in seg_cands {
+                    dense_global.push((seg_idx, local_id, sc));
+                }
+            }
+            dense_global.sort_by(|a, b| {
+                b.2.total_cmp(&a.2)
+                    .then_with(|| a.0.cmp(&b.0))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            dense_global.truncate(dense_cap);
+        }
+    }
+
+    let mut rrf: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+    for (idx, &(s, l, _)) in lex_global.iter().enumerate() {
+        let rank = (idx + 1) as f32;
+        *rrf.entry((s, l)).or_insert(0.0) += spec.w_lexical / (60.0 + rank);
+    }
+    for (idx, &(s, l, _)) in dense_global.iter().enumerate() {
+        let rank = (idx + 1) as f32;
+        *rrf.entry((s, l)).or_insert(0.0) += spec.w_dense / (60.0 + rank);
+    }
+    let mut fused: Vec<((usize, usize), f32)> = rrf.into_iter().collect();
+    fused.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0 .0.cmp(&b.0 .0))
+            .then_with(|| a.0 .1.cmp(&b.0 .1))
+    });
+    fused.truncate(spec.k);
+    fused
+        .into_iter()
+        .map(|((s, l), sc)| (segs_docs[s][l].ext_id.clone(), sc))
+        .collect()
+}
+
+#[test]
+fn test_multisegment_candidate_merge_and_truncation() {
+    let mut rng = Xr64(0x9E37_79B9_7F4A_7C15);
+    let dim = 64usize;
+    #[cfg(miri)]
+    let sizes = [16usize, 32, 20];
+    #[cfg(not(miri))]
+    let sizes = [30usize, 140, 50];
+
+    let mut segs_docs = Vec::new();
+    let mut segs = Vec::new();
+    for (si, &n) in sizes.iter().enumerate() {
+        let mut docs = gen_docs(&mut rng, n, dim);
+        for (li, d) in docs.iter_mut().enumerate() {
+            d.ext_id = format!("s{si}-d{li:04}");
+            // Contrast segment lengths & plant cross-segment tie-break docs
+            if (si == 2 && li < 4) || (si == 0 && li < 2) {
+                d.tokens = vec!["tietok".into(), "w0".into()];
+                d.text = "tietok w0".into();
+                d.is_public = true;
+                d.tombstoned = false;
+                d.rank_val = 50;
+                d.cat_val = "alpha".into();
+            } else if si == 2 {
+                for _ in 0..8 {
+                    d.tokens.push(format!("w{}", rng.range(10)));
+                }
+                d.text = d.tokens.join(" ");
+            }
+        }
+        segs.push(build_segment_from_docs(&docs, dim));
+        segs_docs.push(docs);
+    }
+
+    let engine = Engine::new(segs, false).unwrap().with_hnsw_ef(0);
+    let mut scratch = QueryScratch::for_engine(&engine);
+    let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+    let flts = [
+        Filter::I64Range {
+            column: "rank".into(),
+            min: 10,
+            max: 90,
+        },
+        Filter::CategoricalEq {
+            column: "cat".into(),
+            value: "alpha".into(),
+        },
+    ];
+
+    for (mode, lc, dc, k, use_flt) in [
+        (SearchMode::Lexical, 5, 5, 10, false),
+        (SearchMode::Hybrid, 5, 6, 10, false),
+        (SearchMode::Hybrid, 12, 15, 10, true),
+        (SearchMode::Hybrid, 25, 20, 15, false),
+    ] {
+        let spec = QuerySpec {
+            text: "tietok w0 w0 w2",
+            query_vector: Some(&qvec),
+            filters: if use_flt { &flts } else { &[] },
+            principal: Some(&[1, 3]),
+            k,
+            mode,
+            lexical_candidates: lc,
+            dense_candidates: dc,
+            ..Default::default()
+        };
+        let mut out = vec![QueryHit::with_capacity(32); k];
+        let n = engine.query(&spec, &mut scratch, &mut out).unwrap();
+        let expected = brute_force_multisegment_query(&segs_docs, &spec, dim);
+        assert_eq!(n, expected.len(), "mode={mode:?} lc={lc} dc={dc} k={k}");
+        for (idx, (got, (exp_id, exp_sc))) in out[..n].iter().zip(expected.iter()).enumerate() {
+            assert_eq!(
+                got.external_id, *exp_id,
+                "mode={mode:?} lc={lc} dc={dc} k={k} idx={idx} got_sc={} (lex_r={}, dense_r={}) exp_sc={exp_sc}",
+                got.score, got.lexical_rank, got.dense_rank
+            );
+            assert!(
+                (got.score - *exp_sc).abs() < 1e-5,
+                "score mismatch for {}: {} vs {}",
+                got.external_id,
+                got.score,
+                exp_sc
+            );
+        }
+    }
+}
