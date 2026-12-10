@@ -1,7 +1,7 @@
 # Phase 2 Status
 
-- **Current Work Package:** WP-C (Multi-vector storage & MaxSim kernel — Brief 201)
-- **Last Updated (UTC):** `2026-12-10T14:46:00Z`
+- **Current Work Package:** WP-C (WPC-02 / Brief 205-A: MaxSim contract hardening & reranker qualification prep)
+- **Last Updated (UTC):** `2026-12-10T16:08:00Z`
 
 ## Work Package A Milestones (Complete)
 
@@ -26,7 +26,8 @@
 
 | Milestone | Branch | Status | PR | Merge SHA (`main`) |
 | :--- | :--- | :--- | :--- | :--- |
-| WPC-01: Multi-vector section 33, token encoder & MaxSim kernel (Brief 201) | `phase2/brief-201-multivector-maxsim` | Active | — | — |
+| WPC-01: Multi-vector section 33, token encoder & MaxSim kernel (Brief 201) | `phase2/brief-201-multivector-maxsim` | Merged (CI run `48575541133`, 6/6 jobs pass; opt-in foundation, experimental & disabled by default) | `#60` | `950233d78ee9b3c87ac9a2af734fc706eb114c7c` |
+| WPC-02: MaxSim contract hardening & qualification prep (Brief 205-A) | `phase2/brief-205a-maxsim-contract` | Active | — | — |
 
 ## D-001 Summary
 
@@ -37,9 +38,10 @@
 
 ```bash
 git checkout main && git pull --ff-only
-# Current: WPC-01 (Brief 201: multi-vector section 33, token-level encoder output, MaxSim kernel)
-# Next after Brief 201 merges:
-#   - Update WPC-01 merge SHA in docs/PHASE2-STATUS.md
-#   - Proceed to Brief 205 (MaxSim reranker integration & quality/latency evaluation)
+# Current: WPC-02 (Brief 205-A: MaxSim contract hardening, provenance proposal & Brief 205-B qualification protocol)
+# Note: Section 33 multi-vector storage & MaxSim remain opt-in, experimental, and disabled by default in Engine::query.
+# Next after Brief 205-A merges:
+#   - Update WPC-02 merge SHA in docs/PHASE2-STATUS.md
+#   - Execute Brief 205-B qualification matrix (quality, latency, storage vs Phase 1 hybrid baseline)
 #   - Run paired Linux KR-HW-1 benchmarks when a bench-ready Linux host is available
 ```

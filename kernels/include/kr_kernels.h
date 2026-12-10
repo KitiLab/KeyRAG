@@ -145,7 +145,17 @@ void kr_f32_softmax(const float * x, float * out, size_t rows, size_t cols);
 void kr_f32_gelu(const float * x, float * out, size_t len);
 void kr_f32_sdpa(const float * restrict q, const float * restrict k, const float * restrict v, const float * restrict attn_mask, size_t mask_stride, float * restrict out, float * restrict scratch, size_t seq_q, size_t seq_k, size_t head_dim, float scale);
 
-/* Multi-vector MaxSim kernel (Brief 201) */
+/* Multi-vector MaxSim kernel (Brief 201 / Brief 205-A)
+ * Contract:
+ *   - q_vecs and d_vecs elements MUST be in [-127, 127] (-128 forbidden).
+ *   - padded_dim MUST be <= KR_MAXSIM_MAX_DIM (133120) so int32_t dot-product
+ *     accumulators never overflow (133120 * 127 * 127 = 2,147,092,480 <= INT32_MAX).
+ *   - q_scales and d_scales MUST be finite and strictly positive (> 0.0f).
+ *   - Intermediate scale products are evaluated in double and the final sum
+ *     is clamped to [-FLT_MAX, FLT_MAX] so finite scales never yield NaN or Inf.
+ */
+#define KR_MAXSIM_MAX_DIM 133120U
+
 float kr_i8_maxsim(
     const int8_t * restrict q_vecs,
     const float * restrict q_scales,

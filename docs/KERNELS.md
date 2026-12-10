@@ -134,5 +134,6 @@
 ## Multi-Vector MaxSim (`kr_i8_maxsim`, Brief 201)
 
 - Signature: `kr_i8_maxsim(q_vecs, q_scales, n_q, d_vecs, d_scales, n_d, padded_dim) -> f32`
-- Inputs constrained to `[-127, 127]` (`-128` forbidden); per-token positive finite `f32` scales applied independently per `(q_i, d_j)` pair; `f64` sum across query tokens; returns `0.0f` when `n_q == 0 || n_d == 0 || padded_dim == 0`.
-- AVX2 uses `_mm256_sign_epi8` + `_mm256_maddubs_epi16` (max pairwise sum `2 * 127 * 127 = 32258 <= INT16_MAX`, zero saturation) + scalar tail for non-64-aligned or odd dimensions; 1,000,000 randomized differential cases match `kr_i8_maxsim_ref` within `1e-5 + 1e-6 * |ref|`.
+- Dimension bound: `KR_MAXSIM_MAX_DIM = 133120` (`floor(INT32_MAX / 16129) = 133144`, largest multiple of 64 is `133120`, where `133120 * 127 * 127 = 2,147,092,480 <= INT32_MAX`). Both Rust wrappers (`MAX_MAXSIM_DIM`) and `kr-format` reject `padded_dim > 133120`; C returns `0.0f`.
+- Inputs constrained to `[-127, 127]` (`-128` forbidden); per-token positive finite `f32` scales are multiplied in `double` (`f64`) per `(q_i, d_j)` pair (preventing `0.0 * inf -> NaN` when `q_scale * d_scale > FLT_MAX`), summed in `f64`, and clamped to `[-FLT_MAX, FLT_MAX]`; returns `0.0f` when `n_q == 0 || n_d == 0 || padded_dim == 0`.
+- AVX2 intermediate accumulators: `_mm256_maddubs_epi16` produces at most `2 * 16129 = 32258 <= INT16_MAX`; `_mm256_madd_epi16` produces `<= 4 * 16129 = 64516` per 32-bit lane; `acc0 + acc1` across 8 lanes sums at most `dim * 16129 <= 2,147,092,480 <= INT32_MAX`, so no intermediate SIMD or scalar `int32_t` overflow can occur; 1,000,000 randomized differential cases match `kr_i8_maxsim_ref` within `1e-5 + 1e-6 * |ref|`.
