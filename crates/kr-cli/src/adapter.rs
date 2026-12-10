@@ -353,9 +353,9 @@ fn apply_config(cfg: &mut AdapterConfig, value: &JsonValue) -> Result<(), CliErr
     }
     if let Some(v) = value.get("threads") {
         let t = parse_positive_int(v, "threads")?;
-        if t != 1 {
+        if t != 1 && t != 2 {
             return Err(CliError::Data(format!(
-                "config.threads={t} is not supported; engine query execution is single-threaded (threads=1 only)"
+                "config.threads={t} is not supported; engine supports threads=1 or threads=2"
             )));
         }
         cfg.threads = t;
@@ -856,6 +856,7 @@ fn handle(
                         dense_candidates: cfg.dense_candidates,
                         w_lexical: cfg.w_lexical,
                         w_dense: cfg.w_dense,
+                        threads: cfg.threads,
                         ..Default::default()
                     };
                     let n = engine.query(&spec, &mut scratch, &mut hits);
@@ -927,13 +928,13 @@ mod tests {
         assert_eq!(cfg.threads, 1);
 
         let valid = kr_ingest::parse_json(
-            r#"{"lexical_candidates": 200, "dense_candidates": 150, "threads": 1}"#,
+            r#"{"lexical_candidates": 200, "dense_candidates": 150, "threads": 2}"#,
         )
         .unwrap();
         apply_config(&mut cfg, &valid).unwrap();
         assert_eq!(cfg.lexical_candidates, 200);
         assert_eq!(cfg.dense_candidates, 150);
-        assert_eq!(cfg.threads, 1);
+        assert_eq!(cfg.threads, 2);
 
         for bad in [
             r#"{"lexical_candidates": 0}"#,
@@ -945,7 +946,7 @@ mod tests {
             r#"{"dense_candidates": 1.5}"#,
             r#"{"dense_candidates": true}"#,
             r#"{"threads": 0}"#,
-            r#"{"threads": 2}"#,
+            r#"{"threads": 3}"#,
         ] {
             let mut c = AdapterConfig::default();
             let v = kr_ingest::parse_json(bad).unwrap();

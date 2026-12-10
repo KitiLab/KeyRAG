@@ -14,6 +14,8 @@ pub mod trace;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use kr_format::{FormatError, RoaringBitmap, Segment};
 use kr_index::bm25::{search_bm25_into, Bm25Hit, LexicalScratch};
@@ -28,6 +30,7 @@ pub use trace::{TraceEvent, TraceRing, TraceStage};
 const SEC_PERMS: u32 = 11;
 const SEC_COLUMNS: u32 = 12;
 const RRF_K: f32 = 60.0;
+pub const DEFAULT_PARALLEL_MIN_CHUNKS: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchMode {
@@ -59,6 +62,8 @@ pub struct QuerySpec<'a> {
     pub dense_candidates: usize,
     pub w_lexical: f32,
     pub w_dense: f32,
+    /// Execution threads (`1` = sequential, `2` = parallel lexical + dense when eligible).
+    pub threads: usize,
 }
 
 impl<'a> Default for QuerySpec<'a> {
@@ -74,6 +79,7 @@ impl<'a> Default for QuerySpec<'a> {
             dense_candidates: 100,
             w_lexical: 1.0,
             w_dense: 1.0,
+            threads: 1,
         }
     }
 }
@@ -105,6 +111,7 @@ impl QueryHit {
 pub enum QueryError {
     MissingPrincipal,
     InvalidK,
+    InvalidThreads,
     BufferTooSmall { required: usize },
     Format(FormatError),
 }
@@ -114,6 +121,7 @@ impl fmt::Display for QueryError {
         match self {
             Self::MissingPrincipal => write!(f, "query principal required unless open_mode=true"),
             Self::InvalidK => write!(f, "k must be in 1..=100"),
+            Self::InvalidThreads => write!(f, "threads must be 1 or 2"),
             Self::BufferTooSmall { required } => {
                 write!(f, "output buffer too small, required {required}")
             }
@@ -146,6 +154,134 @@ struct RrfEntry {
     score: f32,
 }
 
+struct DenseJobState {
+    ready: bool,
+    done: bool,
+    shutdown: bool,
+    core: Option<Arc<EngineCore>>,
+    qscale: f32,
+    hnsw_ef: usize,
+    dense_k: usize,
+    q_i8: Vec<i8>,
+    allowed_bitsets: Vec<Vec<u64>>,
+    dense_scratch: DenseScratch,
+    seg_dense_hits: Vec<DenseHit>,
+    dense_global: Vec<GlobalCand>,
+    result: Result<(), FormatError>,
+}
+
+struct DenseWorker {
+    shared: Arc<(Mutex<DenseJobState>, Condvar)>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl DenseWorker {
+    fn new(scratch: &QueryScratch, padded_dim: usize) -> Self {
+        let max_chunks = scratch
+            .allowed_bitsets
+            .iter()
+            .map(|w| w.len() * 64)
+            .max()
+            .unwrap_or(0);
+        let pdim = padded_dim.max(64);
+        let bin_stride = (pdim / 8).div_ceil(16) * 16;
+        let n_segs = scratch.allowed_bitsets.len().max(1);
+        let allowed_bitsets = scratch
+            .allowed_bitsets
+            .iter()
+            .map(|w| vec![0u64; w.len()])
+            .collect();
+        let state = DenseJobState {
+            ready: false,
+            done: false,
+            shutdown: false,
+            core: None,
+            qscale: 0.0,
+            hnsw_ef: 64,
+            dense_k: 100,
+            q_i8: vec![0i8; pdim],
+            allowed_bitsets,
+            dense_scratch: DenseScratch::new(pdim, bin_stride, 100, max_chunks),
+            seg_dense_hits: Vec::with_capacity(128),
+            dense_global: Vec::with_capacity(n_segs * 128),
+            result: Ok(()),
+        };
+        let shared = Arc::new((Mutex::new(state), Condvar::new()));
+        let worker_shared = Arc::clone(&shared);
+        let join = std::thread::Builder::new()
+            .name("kr-dense-worker".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*worker_shared;
+                loop {
+                    let mut st = match lock.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    while !st.ready && !st.shutdown {
+                        st = match cvar.wait(st) {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                    }
+                    if st.shutdown {
+                        break;
+                    }
+                    st.ready = false;
+                    let DenseJobState {
+                        core,
+                        qscale,
+                        hnsw_ef,
+                        dense_k,
+                        q_i8,
+                        allowed_bitsets,
+                        dense_scratch,
+                        seg_dense_hits,
+                        dense_global,
+                        result,
+                        ..
+                    } = &mut *st;
+                    *result = if let Some(ref c) = *core {
+                        run_dense_segments(
+                            c,
+                            q_i8,
+                            *qscale,
+                            *hnsw_ef,
+                            *dense_k,
+                            allowed_bitsets,
+                            dense_scratch,
+                            seg_dense_hits,
+                            dense_global,
+                        )
+                    } else {
+                        Ok(())
+                    };
+                    st.core = None;
+                    st.done = true;
+                    cvar.notify_one();
+                }
+            })
+            .ok();
+        Self { shared, join }
+    }
+}
+
+impl Drop for DenseWorker {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut st = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            st.shutdown = true;
+            cvar.notify_all();
+        }
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 pub struct QueryScratch {
     allowed_bitsets: Vec<Vec<u64>>,
     tmp_bitset: Vec<u64>,
@@ -159,12 +295,14 @@ pub struct QueryScratch {
     dense_global: Vec<GlobalCand>,
     rrf_entries: Vec<RrfEntry>,
     q_i8: Vec<i8>,
+    dense_worker: Option<DenseWorker>,
     pub trace: TraceRing,
 }
 
 impl QueryScratch {
     pub fn for_engine(engine: &Engine) -> Self {
         let max_chunks = engine
+            .core
             .segments
             .iter()
             .map(|s| s.num_chunks() as usize)
@@ -172,13 +310,14 @@ impl QueryScratch {
             .unwrap_or(0);
         let max_words = max_chunks.div_ceil(64).max(1);
         let allowed_bitsets = engine
+            .core
             .segments
             .iter()
             .map(|s| vec![0u64; (s.num_chunks() as usize).div_ceil(64).max(1)])
             .collect();
-        let padded_dim = engine.padded_dim.max(64);
+        let padded_dim = engine.core.padded_dim.max(64);
         let bin_stride = (padded_dim / 8).div_ceil(16) * 16;
-        let n_segs = engine.segments.len().max(1);
+        let n_segs = engine.core.segments.len().max(1);
 
         Self {
             allowed_bitsets,
@@ -193,7 +332,16 @@ impl QueryScratch {
             dense_global: Vec::with_capacity(n_segs * 128),
             rrf_entries: Vec::with_capacity(n_segs * 256),
             q_i8: vec![0i8; padded_dim],
+            dense_worker: None,
             trace: TraceRing::new(),
+        }
+    }
+
+    /// Pre-spawns the reusable dense worker thread so subsequent `threads=2` queries
+    /// incur zero thread-creation or heap-allocation overhead.
+    pub fn warm_parallel_worker(&mut self, engine: &Engine) {
+        if self.dense_worker.is_none() {
+            self.dense_worker = Some(DenseWorker::new(self, engine.core.padded_dim));
         }
     }
 }
@@ -212,13 +360,19 @@ struct CachedSegmentMeta {
     group_perms: HashMap<u64, RoaringBitmap>,
 }
 
-pub struct Engine {
+struct EngineCore {
     segments: Vec<Segment>,
     meta: Vec<CachedSegmentMeta>,
     lex_stats: IndexLexicalStats,
     padded_dim: usize,
+    total_chunks: usize,
+}
+
+pub struct Engine {
+    core: Arc<EngineCore>,
     open_mode: bool,
     hnsw_ef: usize,
+    parallel_min_chunks: usize,
 }
 
 #[inline]
@@ -572,14 +726,19 @@ impl Engine {
             });
         }
 
+        let total_chunks: usize = segments.iter().map(|s| s.num_chunks() as usize).sum();
         let lex_stats = IndexLexicalStats::from_readers(&lex_readers);
         Ok(Self {
-            segments,
-            meta,
-            lex_stats,
-            padded_dim,
+            core: Arc::new(EngineCore {
+                segments,
+                meta,
+                lex_stats,
+                padded_dim,
+                total_chunks,
+            }),
             open_mode,
             hnsw_ef: 64,
+            parallel_min_chunks: DEFAULT_PARALLEL_MIN_CHUNKS,
         })
     }
 
@@ -588,12 +747,17 @@ impl Engine {
         self
     }
 
+    pub fn with_parallel_min_chunks(mut self, min_chunks: usize) -> Self {
+        self.parallel_min_chunks = min_chunks;
+        self
+    }
+
     pub fn num_segments(&self) -> usize {
-        self.segments.len()
+        self.core.segments.len()
     }
 
     pub fn segments(&self) -> &[Segment] {
-        &self.segments
+        &self.core.segments
     }
 
     pub fn query(
@@ -608,13 +772,16 @@ impl Engine {
         if spec.k == 0 || spec.k > 100 {
             return Err(QueryError::InvalidK);
         }
+        if spec.threads != 1 && spec.threads != 2 {
+            return Err(QueryError::InvalidThreads);
+        }
         scratch.trace.record(TraceStage::QueryStart, 0, 0);
 
         // 1. Build allowed bitset per segment
-        for (seg_idx, seg) in self.segments.iter().enumerate() {
+        for (seg_idx, seg) in self.core.segments.iter().enumerate() {
             let n_chunks = seg.num_chunks() as usize;
             let n_words = n_chunks.div_ceil(64);
-            let Some(m) = self.meta.get(seg_idx) else {
+            let Some(m) = self.core.meta.get(seg_idx) else {
                 continue;
             };
             let Some(words) = scratch.allowed_bitsets.get_mut(seg_idx) else {
@@ -664,17 +831,20 @@ impl Engine {
             0
         };
 
-        // 3. Lexical search across all segments
+        let lex_active = want_lex && n_terms > 0 && self.core.lex_stats.avgdl > 0.0;
+        let dense_active = want_dense && spec.query_vector.is_some();
+
+        // Prepare global term DFs before dispatching workers
         scratch.lex_global.clear();
-        if want_lex && n_terms > 0 && self.lex_stats.avgdl > 0.0 {
+        if lex_active {
             if scratch.term_dfs.len() < n_terms {
                 scratch.term_dfs.resize(n_terms, 0);
             }
             if let Some(dfs) = scratch.term_dfs.get_mut(..n_terms) {
                 dfs.fill(0);
             }
-            for (seg_idx, seg) in self.segments.iter().enumerate() {
-                let Some(m) = self.meta.get(seg_idx) else {
+            for (seg_idx, seg) in self.core.segments.iter().enumerate() {
+                let Some(m) = self.core.meta.get(seg_idx) else {
                     continue;
                 };
                 if !m.has_lexical {
@@ -697,153 +867,164 @@ impl Engine {
                     }
                 }
             }
-
-            // Build &str slice references from scratch.analyzer.tokens[..n_terms] via fixed array or slice
-            let lex_k = spec.lexical_candidates.max(spec.k);
-            for (seg_idx, seg) in self.segments.iter().enumerate() {
-                let Some(m) = self.meta.get(seg_idx) else {
-                    continue;
-                };
-                if !m.has_lexical {
-                    continue;
-                }
-                let n_words = (seg.num_chunks() as usize).div_ceil(64);
-                let allowed = scratch
-                    .allowed_bitsets
-                    .get(seg_idx)
-                    .and_then(|w| w.get(..n_words));
-                let lr = LexicalReader::from_segment_with_bm25(
-                    seg,
-                    m.lex_k1,
-                    m.lex_b,
-                    m.lex_total_tokens,
-                    m.lex_avgdl,
-                )?;
-                let terms_slice: Vec<&str> = Vec::new();
-                let _ = terms_slice;
-                // Avoid Vec<&str> allocation using stack array for <= 64 terms (normal queries)
-                if n_terms <= 64 {
-                    let mut stack_terms = [""; 64];
-                    for ti in 0..n_terms {
-                        if let (Some(dst), Some(src)) =
-                            (stack_terms.get_mut(ti), scratch.analyzer.tokens.get(ti))
-                        {
-                            *dst = src.as_str();
-                        }
-                    }
-                    let dfs = scratch.term_dfs.get(..n_terms).unwrap_or(&[]);
-                    search_bm25_into(
-                        &lr,
-                        &self.lex_stats,
-                        stack_terms.get(..n_terms).unwrap_or(&[]),
-                        dfs,
-                        allowed,
-                        lex_k,
-                        &mut scratch.lex_scratch,
-                        &mut scratch.seg_lex_hits,
-                    )?;
-                } else {
-                    let heap_terms: Vec<&str> = scratch
-                        .analyzer
-                        .tokens
-                        .iter()
-                        .take(n_terms)
-                        .map(String::as_str)
-                        .collect();
-                    let dfs = scratch.term_dfs.get(..n_terms).unwrap_or(&[]);
-                    search_bm25_into(
-                        &lr,
-                        &self.lex_stats,
-                        &heap_terms,
-                        dfs,
-                        allowed,
-                        lex_k,
-                        &mut scratch.lex_scratch,
-                        &mut scratch.seg_lex_hits,
-                    )?;
-                }
-
-                for h in &scratch.seg_lex_hits {
-                    scratch.lex_global.push(GlobalCand {
-                        seg_idx: seg_idx as u32,
-                        local_id: h.doc_id,
-                        score: h.score,
-                    });
-                }
-                scratch.trace.record(
-                    TraceStage::Lexical,
-                    seg_idx as u32,
-                    scratch.seg_lex_hits.len() as u32,
-                );
-            }
         }
 
-        // 4. Dense search across all segments (ADR-0006 A-exact)
+        // Quantize query vector before dispatching workers
         scratch.dense_global.clear();
-        if want_dense {
-            if let Some(q_f32) = spec.query_vector {
-                let qscale = quantize_query_i8(q_f32, self.padded_dim, &mut scratch.q_i8);
-                let dense_k = spec.dense_candidates.max(spec.k);
-                for (seg_idx, seg) in self.segments.iter().enumerate() {
-                    let Some(m) = self.meta.get(seg_idx) else {
-                        continue;
+        let qscale = if let Some(q_f32) = spec.query_vector.filter(|_| dense_active) {
+            quantize_query_i8(q_f32, self.core.padded_dim, &mut scratch.q_i8)
+        } else {
+            0.0
+        };
+
+        let lex_k = spec.lexical_candidates.max(spec.k);
+        let dense_k = spec.dense_candidates.max(spec.k);
+        let run_parallel = spec.threads == 2
+            && lex_active
+            && dense_active
+            && self.core.total_chunks >= self.parallel_min_chunks;
+
+        if run_parallel {
+            scratch.warm_parallel_worker(self);
+            let mut dispatched = false;
+            if let Some(ref worker) = scratch.dense_worker {
+                if worker.join.is_some() {
+                    let (lock, cvar) = &*worker.shared;
+                    let mut st = match lock.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
                     };
-                    if !m.has_dense {
-                        continue;
+                    if st.q_i8.len() != scratch.q_i8.len() {
+                        st.q_i8.resize(scratch.q_i8.len(), 0);
                     }
-                    let n_words = (seg.num_chunks() as usize).div_ceil(64);
-                    let allowed = scratch
+                    st.q_i8.copy_from_slice(&scratch.q_i8);
+                    if st.allowed_bitsets.len() != scratch.allowed_bitsets.len() {
+                        st.allowed_bitsets
+                            .resize_with(scratch.allowed_bitsets.len(), Vec::new);
+                    }
+                    for (dst, src) in st
                         .allowed_bitsets
-                        .get(seg_idx)
-                        .and_then(|w| w.get(..n_words));
-                    let dv = DenseView::from_segment_with_scales(seg, &m.dense_scales)?;
-                    if let Some(ref hnsw) = m.hnsw {
-                        if self.hnsw_ef > 0 {
-                            hnsw.search_into(
-                                &dv,
-                                &scratch.q_i8,
-                                qscale,
-                                self.hnsw_ef,
-                                allowed,
-                                dense_k,
-                                &mut scratch.dense_scratch,
-                                &mut scratch.seg_dense_hits,
-                            );
-                        } else {
-                            search_exact_into(
-                                &dv,
-                                &scratch.q_i8,
-                                qscale,
-                                allowed,
-                                dense_k,
-                                &mut scratch.dense_scratch,
-                                &mut scratch.seg_dense_hits,
-                            );
+                        .iter_mut()
+                        .zip(scratch.allowed_bitsets.iter())
+                    {
+                        if dst.len() != src.len() {
+                            dst.resize(src.len(), 0);
                         }
-                    } else {
-                        search_exact_into(
-                            &dv,
-                            &scratch.q_i8,
-                            qscale,
-                            allowed,
-                            dense_k,
-                            &mut scratch.dense_scratch,
-                            &mut scratch.seg_dense_hits,
-                        );
+                        dst.copy_from_slice(src);
                     }
-                    for h in &scratch.seg_dense_hits {
-                        scratch.dense_global.push(GlobalCand {
-                            seg_idx: seg_idx as u32,
-                            local_id: h.doc_id,
-                            score: h.score,
-                        });
-                    }
-                    scratch.trace.record(
-                        TraceStage::Dense,
-                        seg_idx as u32,
-                        scratch.seg_dense_hits.len() as u32,
-                    );
+                    st.core = Some(Arc::clone(&self.core));
+                    st.qscale = qscale;
+                    st.hnsw_ef = self.hnsw_ef;
+                    st.dense_k = dense_k;
+                    st.done = false;
+                    st.ready = true;
+                    cvar.notify_one();
+                    dispatched = true;
                 }
+            }
+
+            if dispatched {
+                let lex_res = run_lexical_segments(
+                    &self.core,
+                    &scratch.analyzer.tokens,
+                    n_terms,
+                    &scratch.term_dfs,
+                    &scratch.allowed_bitsets,
+                    lex_k,
+                    &mut scratch.lex_scratch,
+                    &mut scratch.seg_lex_hits,
+                    &mut scratch.lex_global,
+                );
+                let dense_res = if let Some(ref worker) = scratch.dense_worker {
+                    let (lock, cvar) = &*worker.shared;
+                    let mut st = match lock.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    while !st.done {
+                        st = match cvar.wait(st) {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                    }
+                    std::mem::swap(&mut scratch.dense_global, &mut st.dense_global);
+                    std::mem::replace(&mut st.result, Ok(()))
+                } else {
+                    Ok(())
+                };
+                lex_res?;
+                dense_res?;
+                scratch
+                    .trace
+                    .record(TraceStage::Lexical, 0, scratch.lex_global.len() as u32);
+                scratch
+                    .trace
+                    .record(TraceStage::Dense, 0, scratch.dense_global.len() as u32);
+            } else {
+                run_lexical_segments(
+                    &self.core,
+                    &scratch.analyzer.tokens,
+                    n_terms,
+                    &scratch.term_dfs,
+                    &scratch.allowed_bitsets,
+                    lex_k,
+                    &mut scratch.lex_scratch,
+                    &mut scratch.seg_lex_hits,
+                    &mut scratch.lex_global,
+                )?;
+                scratch
+                    .trace
+                    .record(TraceStage::Lexical, 0, scratch.lex_global.len() as u32);
+                run_dense_segments(
+                    &self.core,
+                    &scratch.q_i8,
+                    qscale,
+                    self.hnsw_ef,
+                    dense_k,
+                    &scratch.allowed_bitsets,
+                    &mut scratch.dense_scratch,
+                    &mut scratch.seg_dense_hits,
+                    &mut scratch.dense_global,
+                )?;
+                scratch
+                    .trace
+                    .record(TraceStage::Dense, 0, scratch.dense_global.len() as u32);
+            }
+        } else {
+            // 3. Lexical search across all segments
+            if lex_active {
+                run_lexical_segments(
+                    &self.core,
+                    &scratch.analyzer.tokens,
+                    n_terms,
+                    &scratch.term_dfs,
+                    &scratch.allowed_bitsets,
+                    lex_k,
+                    &mut scratch.lex_scratch,
+                    &mut scratch.seg_lex_hits,
+                    &mut scratch.lex_global,
+                )?;
+                scratch
+                    .trace
+                    .record(TraceStage::Lexical, 0, scratch.lex_global.len() as u32);
+            }
+
+            // 4. Dense search across all segments (ADR-0006 A-exact)
+            if dense_active {
+                run_dense_segments(
+                    &self.core,
+                    &scratch.q_i8,
+                    qscale,
+                    self.hnsw_ef,
+                    dense_k,
+                    &scratch.allowed_bitsets,
+                    &mut scratch.dense_scratch,
+                    &mut scratch.seg_dense_hits,
+                    &mut scratch.dense_global,
+                )?;
+                scratch
+                    .trace
+                    .record(TraceStage::Dense, 0, scratch.dense_global.len() as u32);
             }
         }
 
@@ -957,7 +1138,7 @@ impl Engine {
             let Some(entry) = scratch.rrf_entries.get(i).copied() else {
                 break;
             };
-            let Some(seg) = self.segments.get(entry.seg_idx as usize) else {
+            let Some(seg) = self.core.segments.get(entry.seg_idx as usize) else {
                 continue;
             };
             let ext_id = seg.doc_id(entry.local_id)?;
@@ -975,4 +1156,143 @@ impl Engine {
 
         Ok(n_out)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_lexical_segments(
+    core: &EngineCore,
+    tokens: &[String],
+    n_terms: usize,
+    term_dfs: &[u64],
+    allowed_bitsets: &[Vec<u64>],
+    lex_k: usize,
+    lex_scratch: &mut LexicalScratch,
+    seg_lex_hits: &mut Vec<Bm25Hit>,
+    lex_global: &mut Vec<GlobalCand>,
+) -> Result<(), FormatError> {
+    lex_global.clear();
+    let dfs = term_dfs.get(..n_terms).unwrap_or(&[]);
+    for (seg_idx, seg) in core.segments.iter().enumerate() {
+        let Some(m) = core.meta.get(seg_idx) else {
+            continue;
+        };
+        if !m.has_lexical {
+            continue;
+        }
+        let n_words = (seg.num_chunks() as usize).div_ceil(64);
+        let allowed = allowed_bitsets.get(seg_idx).and_then(|w| w.get(..n_words));
+        let lr = LexicalReader::from_segment_with_bm25(
+            seg,
+            m.lex_k1,
+            m.lex_b,
+            m.lex_total_tokens,
+            m.lex_avgdl,
+        )?;
+        if n_terms <= 64 {
+            let mut stack_terms = [""; 64];
+            for ti in 0..n_terms {
+                if let (Some(dst), Some(src)) = (stack_terms.get_mut(ti), tokens.get(ti)) {
+                    *dst = src.as_str();
+                }
+            }
+            search_bm25_into(
+                &lr,
+                &core.lex_stats,
+                stack_terms.get(..n_terms).unwrap_or(&[]),
+                dfs,
+                allowed,
+                lex_k,
+                lex_scratch,
+                seg_lex_hits,
+            )?;
+        } else {
+            let heap_terms: Vec<&str> = tokens.iter().take(n_terms).map(String::as_str).collect();
+            search_bm25_into(
+                &lr,
+                &core.lex_stats,
+                &heap_terms,
+                dfs,
+                allowed,
+                lex_k,
+                lex_scratch,
+                seg_lex_hits,
+            )?;
+        }
+        for h in seg_lex_hits.iter() {
+            lex_global.push(GlobalCand {
+                seg_idx: seg_idx as u32,
+                local_id: h.doc_id,
+                score: h.score,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_dense_segments(
+    core: &EngineCore,
+    q_i8: &[i8],
+    qscale: f32,
+    hnsw_ef: usize,
+    dense_k: usize,
+    allowed_bitsets: &[Vec<u64>],
+    dense_scratch: &mut DenseScratch,
+    seg_dense_hits: &mut Vec<DenseHit>,
+    dense_global: &mut Vec<GlobalCand>,
+) -> Result<(), FormatError> {
+    dense_global.clear();
+    for (seg_idx, seg) in core.segments.iter().enumerate() {
+        let Some(m) = core.meta.get(seg_idx) else {
+            continue;
+        };
+        if !m.has_dense {
+            continue;
+        }
+        let n_words = (seg.num_chunks() as usize).div_ceil(64);
+        let allowed = allowed_bitsets.get(seg_idx).and_then(|w| w.get(..n_words));
+        let dv = DenseView::from_segment_with_scales(seg, &m.dense_scales)?;
+        if let Some(ref hnsw) = m.hnsw {
+            if hnsw_ef > 0 {
+                hnsw.search_into(
+                    &dv,
+                    q_i8,
+                    qscale,
+                    hnsw_ef,
+                    allowed,
+                    dense_k,
+                    dense_scratch,
+                    seg_dense_hits,
+                );
+            } else {
+                search_exact_into(
+                    &dv,
+                    q_i8,
+                    qscale,
+                    allowed,
+                    dense_k,
+                    dense_scratch,
+                    seg_dense_hits,
+                );
+            }
+        } else {
+            search_exact_into(
+                &dv,
+                q_i8,
+                qscale,
+                allowed,
+                dense_k,
+                dense_scratch,
+                seg_dense_hits,
+            );
+        }
+        for h in seg_dense_hits.iter() {
+            dense_global.push(GlobalCand {
+                seg_idx: seg_idx as u32,
+                local_id: h.doc_id,
+                score: h.score,
+            });
+        }
+    }
+    Ok(())
 }
