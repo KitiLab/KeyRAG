@@ -280,6 +280,7 @@ fn test_engine_differential_500_random_indexes() {
             dense_candidates: 100,
             w_lexical: 1.0,
             w_dense: 1.0,
+            threads: 1,
         };
         let mut out = vec![QueryHit::with_capacity(32); k];
         let got_n = engine.query(&spec, &mut scratch, &mut out).unwrap();
@@ -683,4 +684,178 @@ fn test_multisegment_candidate_merge_and_truncation() {
             );
         }
     }
+}
+
+#[test]
+fn test_parallel_vs_sequential_parity_and_concurrency() {
+    let mut rng = Xr64(0xABCD_EF01_2345_6789);
+    let dim = 64usize;
+    let sizes = if cfg!(miri) {
+        [12usize, 18, 10]
+    } else {
+        [40usize, 130, 50]
+    };
+    let mut segs = Vec::new();
+    for (si, &n) in sizes.iter().enumerate() {
+        let mut docs = gen_docs(&mut rng, n, dim);
+        for (li, d) in docs.iter_mut().enumerate() {
+            d.ext_id = format!("p{si}-d{li:04}");
+        }
+        segs.push(build_segment_from_docs(&docs, dim));
+    }
+
+    let engine = Engine::new(segs, false)
+        .unwrap()
+        .with_hnsw_ef(0)
+        .with_parallel_min_chunks(0);
+    let mut s1 = QueryScratch::for_engine(&engine);
+    let mut s2 = QueryScratch::for_engine(&engine);
+    s2.warm_parallel_worker(&engine);
+
+    let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+    let flts = [Filter::I64Range {
+        column: "rank".into(),
+        min: 15,
+        max: 85,
+    }];
+
+    // Invalid threads rejected explicitly
+    for bad_t in [0usize, 3] {
+        let bad = engine.query(
+            &QuerySpec {
+                text: "w0 w1",
+                query_vector: Some(&qvec),
+                principal: Some(&[1]),
+                k: 5,
+                threads: bad_t,
+                ..Default::default()
+            },
+            &mut s2,
+            &mut vec![QueryHit::with_capacity(32); 5],
+        );
+        assert!(matches!(bad, Err(QueryError::InvalidThreads)));
+    }
+
+    // Parity across Hybrid, Lexical-only, Dense-only, empty text, missing vector, filtered
+    struct ParityCase<'a>(&'a str, Option<&'a [f32]>, SearchMode, &'a [Filter]);
+    let cases = [
+        ParityCase("w0 w1 w2", Some(&qvec), SearchMode::Hybrid, &[]),
+        ParityCase("w0 w1 w2", Some(&qvec), SearchMode::Hybrid, &flts),
+        ParityCase("w0 w1", Some(&qvec), SearchMode::Lexical, &[]),
+        ParityCase("w0 w1", None, SearchMode::Hybrid, &[]),
+        ParityCase("", Some(&qvec), SearchMode::Hybrid, &[]),
+        ParityCase("w0 w1", Some(&qvec), SearchMode::Dense, &[]),
+    ];
+
+    let k = 15usize;
+    let mut o1 = vec![QueryHit::with_capacity(32); k];
+    let mut o2 = vec![QueryHit::with_capacity(32); k];
+    let mut o2_repeat = vec![QueryHit::with_capacity(32); k];
+    for (ci, ParityCase(text, qv, mode, filters)) in cases.iter().enumerate() {
+        let spec1 = QuerySpec {
+            text,
+            query_vector: *qv,
+            filters,
+            principal: Some(&[1, 2]),
+            k,
+            mode: *mode,
+            lexical_candidates: 15,
+            dense_candidates: 15,
+            threads: 1,
+            ..Default::default()
+        };
+        let spec2 = QuerySpec {
+            threads: 2,
+            ..spec1.clone()
+        };
+        let n1 = engine.query(&spec1, &mut s1, &mut o1).unwrap();
+        let n2 = engine.query(&spec2, &mut s2, &mut o2).unwrap();
+        let n2r = engine.query(&spec2, &mut s2, &mut o2_repeat).unwrap();
+        assert_eq!(n1, n2, "case {ci} len mismatch");
+        assert_eq!(n2, n2r, "case {ci} repeat len mismatch");
+        for i in 0..n1 {
+            assert_eq!(o1[i].external_id, o2[i].external_id, "case {ci} idx {i}");
+            assert_eq!(o2[i].external_id, o2_repeat[i].external_id);
+            assert!((o1[i].score - o2[i].score).abs() < 1e-5);
+        }
+    }
+
+    // Concurrent independent query calls with separate QueryScratch instances
+    let spec_ref = QuerySpec {
+        text: "w0 w2 w3",
+        query_vector: Some(&qvec),
+        filters: &flts,
+        principal: Some(&[1, 2]),
+        k,
+        mode: SearchMode::Hybrid,
+        threads: 2,
+        ..Default::default()
+    };
+    let n_exp = engine.query(&spec_ref, &mut s1, &mut o1).unwrap();
+    let iters = if cfg!(miri) { 3 } else { 20 };
+    std::thread::scope(|scope| {
+        let h1 = scope.spawn(|| {
+            let mut sc = QueryScratch::for_engine(&engine);
+            let mut out = vec![QueryHit::with_capacity(32); k];
+            for _ in 0..iters {
+                let n = engine.query(&spec_ref, &mut sc, &mut out).unwrap();
+                assert_eq!(n, n_exp);
+                for i in 0..n {
+                    assert_eq!(out[i].external_id, o1[i].external_id);
+                }
+            }
+        });
+        let h2 = scope.spawn(|| {
+            let mut sc = QueryScratch::for_engine(&engine);
+            let mut out = vec![QueryHit::with_capacity(32); k];
+            for _ in 0..iters {
+                let n = engine.query(&spec_ref, &mut sc, &mut out).unwrap();
+                assert_eq!(n, n_exp);
+                for i in 0..n {
+                    assert_eq!(out[i].external_id, o1[i].external_id);
+                }
+            }
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+    });
+}
+
+#[cfg(not(miri))]
+#[test]
+fn test_zero_heap_allocations_parallel_threads2() {
+    let mut rng = Xr64(0x7777_8888_9999_AAAA);
+    let dim = 64usize;
+    let docs = gen_docs(&mut rng, 200, dim);
+    let seg = build_segment_from_docs(&docs, dim);
+    let engine = Engine::new(vec![seg], false)
+        .unwrap()
+        .with_parallel_min_chunks(0);
+    let mut scratch = QueryScratch::for_engine(&engine);
+    scratch.warm_parallel_worker(&engine);
+    let mut out = vec![QueryHit::with_capacity(64); 20];
+    let qvec: Vec<f32> = (0..dim).map(|_| rng.next_f32()).collect();
+    let spec = QuerySpec {
+        text: "w0 w1 w2",
+        query_vector: Some(&qvec),
+        principal: Some(&[1, 2]),
+        k: 20,
+        mode: SearchMode::Hybrid,
+        threads: 2,
+        ..Default::default()
+    };
+
+    let _ = engine.query(&spec, &mut scratch, &mut out).unwrap();
+
+    kr_kernels::CountingAlloc::reset();
+    kr_kernels::CountingAlloc::set_counting_thread(true);
+    for _ in 0..50 {
+        let _ = engine.query(&spec, &mut scratch, &mut out).unwrap();
+    }
+    kr_kernels::CountingAlloc::set_counting_thread(false);
+    let allocs = kr_kernels::CountingAlloc::count();
+    assert_eq!(
+        allocs, 0,
+        "expected 0 heap allocations on warmed threads=2 path, got {allocs}"
+    );
 }

@@ -275,9 +275,9 @@ fn adapter_candidate_depth_and_threads_validation_e2e() {
             "dense_candidates",
         ),
         (
-            "threads_2",
-            r#"{"mode":"lexical","vectors":"none","threads":2}"#,
-            "threads=2",
+            "threads_3",
+            r#"{"mode":"lexical","vectors":"none","threads":3}"#,
+            "threads=3",
         ),
     ] {
         let r = drive_adapter(
@@ -317,7 +317,7 @@ fn adapter_candidate_depth_and_threads_validation_e2e() {
                 corpus_path.display()
             ),
             format!(
-                r#"{{"id":2,"cmd":"build","seed":1,"scratch_dir":"{}","config":{{"mode":"lexical","vectors":"none","lexical_candidates":150,"dense_candidates":120,"threads":1}}}}"#,
+                r#"{{"id":2,"cmd":"build","seed":1,"scratch_dir":"{}","config":{{"mode":"lexical","vectors":"none","lexical_candidates":150,"dense_candidates":120,"threads":2}}}}"#,
                 dir.join("ok_run").display()
             ),
             format!(

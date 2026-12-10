@@ -17,20 +17,20 @@
 | Milestone | Branch | Status | PR | Merge SHA (`main`) |
 | :--- | :--- | :--- | :--- | :--- |
 | WPB-01: BM25 init & windowed block-max eval (Brief 211) | `phase2/brief-211-bm25-init` | Merged (CI run `48524073835`) | `#55` | `f487fadb30b9c071ff0b7872c967f0158f423b8d` |
-| WPB-02A: Candidate-depth exposure & NFCorpus investigation (Brief 212) | `phase2/brief-212-candidate-depth` | Active | — | — |
+| WPB-02A: Candidate-depth exposure & NFCorpus investigation (Brief 212) | `phase2/brief-212-candidate-depth` | Merged (CI run `48537717128`) | `#56` | `b30dcd2be2b8dacc0404edd766e2928e95ba32a9` |
+| WPB-02B: Parallel lexical + dense retrieval (Brief 213) | `phase2/brief-213-parallel-retrieval` | Active | — | — |
 
 ## D-001 Summary
 
 - **Decision:** [ADR-0010](decisions/0010-encoder-strategy.md) — **OPEN** (no eligible candidate selected; FiQA not regenerated).
 - `KR-HW-1` official Linux measurements remain **NOT MEASURED / BLOCKED** on macOS.
 
-## Resume Instructions for WPB-02B
+## Resume Instructions for WPB-03
 
 ```bash
 git checkout main && git pull --ff-only
-# Next: WPB-02B (remaining WP-B lexical speed work per docs/decisions/0009-carry-lexical-speed-debt.md):
-#   - Update WPB-02A merge SHA in docs/PHASE2-STATUS.md
-#   - Parallel lexical + dense execution scheduler (threads > 1)
-#   - Quantized persisted block-max metadata evaluation if warranted
-#   - Paired Linux KR-HW-1 evaluation
+# Next: WPB-03 / WP-C:
+#   - Update WPB-02B merge SHA in docs/PHASE2-STATUS.md
+#   - Run paired Linux KR-HW-1 benchmarks (threads=1 vs threads=2) when Linux bench host is available
+#   - Proceed to WP-C (or remaining quantized block-max work if needed after KR-HW-1 evaluation)
 ```
