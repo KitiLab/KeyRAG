@@ -537,6 +537,9 @@ fn test_multisegment_bm25_differential_and_conservative_bounds() {
     // seg0: 20 short docs (len 2..=4)
     // seg1: 300 medium docs (len 15..=35), crossing multiple 128-doc block boundaries
     // seg2: 600 long docs (len 60..=110), crossing 5 blocks
+    #[cfg(miri)]
+    let seg_specs = [(8usize, 2usize, 4usize), (135, 6, 12)];
+    #[cfg(not(miri))]
     let seg_specs = [(20usize, 2usize, 4usize), (300, 15, 35), (600, 60, 110)];
     let mut seg_bytes_list = Vec::new();
     let vocab: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
@@ -615,6 +618,9 @@ fn test_multisegment_bm25_differential_and_conservative_bounds() {
     }
 
     // 2. Differential tests across k = 1, 10, 100, repeated terms, ties, rare/empty, and bitset filters
+    #[cfg(miri)]
+    let queries: Vec<Vec<&str>> = vec![vec!["t0", "t1"], vec!["t0", "t0", "t2"], vec!["tie", "t0"]];
+    #[cfg(not(miri))]
     let queries: Vec<Vec<&str>> = vec![
         vec!["t0", "t1"],
         vec!["t0", "t0", "t2"],
@@ -623,6 +629,10 @@ fn test_multisegment_bm25_differential_and_conservative_bounds() {
         vec!["t0", "t1", "t5", "t10", "t15"],
         vec!["missing1", "missing2"],
     ];
+    #[cfg(miri)]
+    let ks: &[usize] = &[1, 10];
+    #[cfg(not(miri))]
+    let ks: &[usize] = &[1, 10, 100];
     let mut scratch = LexicalScratch::new(16, 100, 600);
     for q in &queries {
         let dfs: Vec<u64> = q
@@ -642,7 +652,7 @@ fn test_multisegment_bm25_differential_and_conservative_bounds() {
                     filter_words[d >> 6] |= 1u64 << (d & 63);
                 }
             }
-            for &k in &[1usize, 10, 100] {
+            for &k in ks {
                 for bs in [None, Some(filter_words.as_slice())] {
                     let got = kr_index::bm25::search_bm25(r, &stats, q, &dfs, bs, k, &mut scratch)
                         .unwrap();
