@@ -443,3 +443,239 @@ fn test_lexical_mutation_fuzz() {
         }
     }
 }
+
+fn exhaustive_bm25_segment(
+    reader: &LexicalReader<'_>,
+    stats: &IndexLexicalStats,
+    terms: &[&str],
+    term_dfs: &[u64],
+    allowed_bitset: Option<&[u64]>,
+    k: usize,
+) -> Vec<Bm25Hit> {
+    if k == 0 || reader.num_chunks() == 0 || terms.is_empty() || stats.avgdl <= 0.0 {
+        return Vec::new();
+    }
+    let c0 = stats.k1 * (1.0 - stats.b);
+    let c1 = (f64::from(stats.k1) * f64::from(stats.b) / stats.avgdl) as f32;
+    let mut doc_scores: BTreeMap<u32, f64> = BTreeMap::new();
+    for (i, &term) in terms.iter().enumerate() {
+        let Some(meta) = reader.lookup_term(term) else {
+            continue;
+        };
+        if meta.df == 0 {
+            continue;
+        }
+        let df = term_dfs.get(i).copied().unwrap_or(u64::from(meta.df));
+        let idf = stats.bm25_idf(df);
+        if idf <= 0.0 {
+            continue;
+        }
+        let w = idf * (stats.k1 + 1.0);
+        let mut it = reader.postings_iter(meta).unwrap();
+        while let Some(doc_id) = it.cur_doc() {
+            let tf = it.cur_tf();
+            if let Some(bs) = allowed_bitset {
+                let word = bs.get((doc_id as usize) >> 6).copied().unwrap_or(0);
+                if ((word >> (doc_id & 63)) & 1) == 0 {
+                    if !it.advance().unwrap() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            let dl = reader.doc_len(doc_id) as f32;
+            let tf_f = tf as f32;
+            let contrib = f64::from(w * tf_f / (tf_f + c0 + c1 * dl));
+            *doc_scores.entry(doc_id).or_insert(0.0) += contrib;
+            if !it.advance().unwrap() {
+                break;
+            }
+        }
+    }
+    let mut hits: Vec<Bm25Hit> = doc_scores
+        .into_iter()
+        .map(|(doc_id, s)| Bm25Hit {
+            doc_id,
+            score: s as f32,
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.doc_id.cmp(&b.doc_id))
+    });
+    hits.truncate(k);
+    hits
+}
+
+fn build_test_segment(docs: &[Vec<String>]) -> Vec<u8> {
+    let mut sb = SegmentBuilder::new(64);
+    let mut lb = LexicalBuilder::default();
+    for (i, toks) in docs.iter().enumerate() {
+        lb.add_chunk_tokens(i as u32, toks).unwrap();
+        sb.add_chunk(ChunkInput {
+            external_id: &format!("d{i}"),
+            title: None,
+            text: "",
+            vector: None,
+            group_ids: &[],
+            is_public: true,
+            tombstoned: false,
+            columns: &[],
+            token_count: toks.len() as u32,
+        })
+        .unwrap();
+    }
+    lb.write_into_segment_builder(&mut sb).unwrap();
+    sb.build_to_vec().unwrap()
+}
+
+#[test]
+fn test_multisegment_bm25_differential_and_conservative_bounds() {
+    let mut rng = Xr64(0xCAFE_BABE_1234_5678);
+    // 3 segments with contrasting sizes and avgdl:
+    // seg0: 20 short docs (len 2..=4)
+    // seg1: 300 medium docs (len 15..=35), crossing multiple 128-doc block boundaries
+    // seg2: 600 long docs (len 60..=110), crossing 5 blocks
+    #[cfg(miri)]
+    let seg_specs = [(8usize, 2usize, 4usize), (135, 6, 12)];
+    #[cfg(not(miri))]
+    let seg_specs = [(20usize, 2usize, 4usize), (300, 15, 35), (600, 60, 110)];
+    let mut seg_bytes_list = Vec::new();
+    let vocab: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
+
+    for &(n_docs, min_len, max_len) in &seg_specs {
+        let mut docs = Vec::with_capacity(n_docs);
+        for d in 0..n_docs {
+            let len = min_len + rng.range(max_len - min_len + 1);
+            let mut toks = Vec::with_capacity(len);
+            // High-DF terms t0, t1 appear in most docs; t2 at block boundaries (127, 128, 255, 256)
+            if d % 5 != 0 {
+                toks.push("t0".to_string());
+            }
+            if d % 3 != 0 {
+                toks.push("t1".to_string());
+            }
+            if d == 127 || d == 128 || d == 255 || d == 256 || d == 0 || d + 1 == n_docs {
+                toks.push("t2".to_string());
+            }
+            // Identical docs for tie-breaking (every 37th doc gets fixed tokens)
+            if d % 37 == 0 && len >= 2 {
+                toks.push("tie".to_string());
+            }
+            while toks.len() < len {
+                let idx = 3 + rng.range(vocab.len() - 3);
+                toks.push(vocab[idx].clone());
+            }
+            docs.push(toks);
+        }
+        seg_bytes_list.push(build_test_segment(&docs));
+    }
+
+    let segs: Vec<Segment> = seg_bytes_list
+        .iter()
+        .map(|b| Segment::from_bytes(b).unwrap())
+        .collect();
+    let readers: Vec<LexicalReader<'_>> = segs
+        .iter()
+        .map(|s| LexicalReader::from_segment(s).unwrap())
+        .collect();
+    let stats = IndexLexicalStats::from_readers(&readers);
+    let c0 = stats.k1 * (1.0 - stats.b);
+    let c1 = (f64::from(stats.k1) * f64::from(stats.b) / stats.avgdl) as f32;
+
+    // 1. Verify block-max upper bounds remain conservative under global avgdl
+    for r in &readers {
+        let seg_max_scale = if r.avgdl > 0.0 && stats.avgdl > r.avgdl {
+            (stats.avgdl / r.avgdl) as f32
+        } else {
+            1.0
+        };
+        for term in ["t0", "t1", "t2", "tie", "t5", "t10"] {
+            let Some(meta) = r.lookup_term(term) else {
+                continue;
+            };
+            let mut it = r.postings_iter(meta).unwrap();
+            let mut idx = 0usize;
+            while let Some(doc_id) = it.cur_doc() {
+                let tf = it.cur_tf();
+                let b_idx = (idx / 128) as u32;
+                let entry = r.term_skip_entry(meta, b_idx).unwrap();
+                let dl = r.doc_len(doc_id) as f32;
+                let tf_f = tf as f32;
+                let actual_norm = tf_f * (stats.k1 + 1.0) / (tf_f + c0 + c1 * dl);
+                let bound = entry.block_max_tf_norm * seg_max_scale;
+                assert!(
+                    bound + 1e-5 >= actual_norm,
+                    "non-conservative bound for {term} block {b_idx}: bound={bound} < actual={actual_norm}"
+                );
+                idx += 1;
+                if !it.advance().unwrap() {
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Differential tests across k = 1, 10, 100, repeated terms, ties, rare/empty, and bitset filters
+    #[cfg(miri)]
+    let queries: Vec<Vec<&str>> = vec![vec!["t0", "t1"], vec!["t0", "t0", "t2"], vec!["tie", "t0"]];
+    #[cfg(not(miri))]
+    let queries: Vec<Vec<&str>> = vec![
+        vec!["t0", "t1"],
+        vec!["t0", "t0", "t2"],
+        vec!["tie", "t0"],
+        vec!["missing_term", "t2"],
+        vec!["t0", "t1", "t5", "t10", "t15"],
+        vec!["missing1", "missing2"],
+    ];
+    #[cfg(miri)]
+    let ks: &[usize] = &[1, 10];
+    #[cfg(not(miri))]
+    let ks: &[usize] = &[1, 10, 100];
+    let mut scratch = LexicalScratch::new(16, 100, 600);
+    for q in &queries {
+        let dfs: Vec<u64> = q
+            .iter()
+            .map(|t| {
+                readers
+                    .iter()
+                    .filter_map(|r| r.lookup_term(t).map(|m| u64::from(m.df)))
+                    .sum()
+            })
+            .collect();
+        for (seg_i, r) in readers.iter().enumerate() {
+            let n_words = (r.num_chunks() as usize).div_ceil(64);
+            let mut filter_words = vec![0u64; n_words];
+            for d in 0..r.num_chunks() as usize {
+                if d % 2 == 0 || d == 127 || d == 128 {
+                    filter_words[d >> 6] |= 1u64 << (d & 63);
+                }
+            }
+            for &k in ks {
+                for bs in [None, Some(filter_words.as_slice())] {
+                    let got = kr_index::bm25::search_bm25(r, &stats, q, &dfs, bs, k, &mut scratch)
+                        .unwrap();
+                    let exp = exhaustive_bm25_segment(r, &stats, q, &dfs, bs, k);
+                    assert_eq!(
+                        got.len(),
+                        exp.len(),
+                        "seg {seg_i} k={k} q={q:?} len mismatch"
+                    );
+                    for (g, e) in got.iter().zip(exp.iter()) {
+                        assert_eq!(
+                            g.doc_id, e.doc_id,
+                            "seg {seg_i} k={k} q={q:?} doc_id mismatch"
+                        );
+                        assert!(
+                            (g.score - e.score).abs() < 1e-4,
+                            "seg {seg_i} k={k} q={q:?} score mismatch: {} vs {}",
+                            g.score,
+                            e.score
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

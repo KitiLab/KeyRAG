@@ -1,9 +1,24 @@
+use std::time::Instant;
+
 use kr_format::FormatError;
 
 use crate::lexical::{
     decode_block_u32, prefix_sum_u32, IndexLexicalStats, LexicalReader, SkipEntry, TermMeta,
     BLOCK_SIZE,
 };
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bm25ProfileCounters {
+    pub active_terms: u64,
+    pub skip_entries_inspected: u64,
+    pub blocks_loaded: u64,
+    pub blocks_skipped: u64,
+    pub doc_ids_decoded: u64,
+    pub tf_blocks_decoded: u64,
+    pub docs_scored_exact: u64,
+    pub init_ns: u64,
+    pub eval_ns: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bm25Hit {
@@ -24,6 +39,7 @@ struct PostingsCursor {
     doc_ids: [u32; BLOCK_SIZE],
     tfs: [u32; BLOCK_SIZE],
     tfs_decoded: bool,
+    tf_is_one: bool,
     tf_block_off: usize,
     cur_block_max: f32,
     exhausted: bool,
@@ -50,6 +66,7 @@ impl Default for PostingsCursor {
             doc_ids: [0u32; BLOCK_SIZE],
             tfs: [0u32; BLOCK_SIZE],
             tfs_decoded: false,
+            tf_is_one: false,
             tf_block_off: 0,
             cur_block_max: 0.0,
             exhausted: true,
@@ -58,12 +75,13 @@ impl Default for PostingsCursor {
 }
 
 impl PostingsCursor {
-    fn init(
+    fn init<const PROFILE: bool>(
         &mut self,
         reader: &LexicalReader<'_>,
         meta: TermMeta,
         w: f32,
         seg_max_scale: f32,
+        prof: &mut Bm25ProfileCounters,
     ) -> Result<(), FormatError> {
         self.meta = meta;
         self.w = w;
@@ -77,14 +95,15 @@ impl PostingsCursor {
         let mut max_tf_norm = 0.0f32;
         for b in 0..meta.skip_count {
             let e = self.skip_entry(reader, b)?;
+            if PROFILE {
+                prof.skip_entries_inspected += 1;
+            }
             if e.block_max_tf_norm > max_tf_norm {
                 max_tf_norm = e.block_max_tf_norm;
             }
         }
         self.term_max_score = w * max_tf_norm * seg_max_scale;
-        if !self.exhausted {
-            self.load_block(reader, 0)?;
-        }
+        self.cur_block_last = 0;
         Ok(())
     }
 
@@ -97,19 +116,26 @@ impl PostingsCursor {
         reader.term_skip_entry(self.meta, block_idx)
     }
 
-    fn load_block(
+    fn load_block<const PROFILE: bool>(
         &mut self,
         reader: &LexicalReader<'_>,
         block_idx: u32,
+        prof: &mut Bm25ProfileCounters,
     ) -> Result<(), FormatError> {
         if block_idx >= self.meta.skip_count {
             self.exhausted = true;
             return Ok(());
         }
         let entry = self.skip_entry(reader, block_idx)?;
+        if PROFILE {
+            prof.skip_entries_inspected += 1;
+        }
         let prev_last = if block_idx == 0 {
             0
         } else {
+            if PROFILE {
+                prof.skip_entries_inspected += 1;
+            }
             self.skip_entry(reader, block_idx - 1)?.last_doc_id
         };
         let remaining = (self.meta.df as usize).saturating_sub((block_idx as usize) * BLOCK_SIZE);
@@ -133,6 +159,10 @@ impl PostingsCursor {
             .ok_or(FormatError::SectionMalformed("truncated doc deltas"))?;
         decode_block_u32(d_slice, dw, m, &mut self.doc_ids)?;
         prefix_sum_u32(&mut self.doc_ids, m, prev_last)?;
+        if PROFILE {
+            prof.blocks_loaded += 1;
+            prof.doc_ids_decoded += m as u64;
+        }
 
         let tw_off = 1 + d_bytes;
         self.cur_block = block_idx;
@@ -140,13 +170,18 @@ impl PostingsCursor {
         self.block_len = m;
         self.pos_in_block = 0;
         self.tfs_decoded = false;
+        self.tf_is_one = false;
         self.tf_block_off = b_off + tw_off;
         self.cur_block_max = self.w * entry.block_max_tf_norm * self.seg_max_scale;
         self.exhausted = false;
         Ok(())
     }
 
-    fn ensure_tfs_decoded(&mut self, reader: &LexicalReader<'_>) -> Result<(), FormatError> {
+    fn ensure_tfs_decoded<const PROFILE: bool>(
+        &mut self,
+        reader: &LexicalReader<'_>,
+        prof: &mut Bm25ProfileCounters,
+    ) -> Result<(), FormatError> {
         if self.tfs_decoded {
             return Ok(());
         }
@@ -159,6 +194,11 @@ impl PostingsCursor {
         let tw = *block
             .first()
             .ok_or(FormatError::SectionMalformed("missing tf_width"))?;
+        if tw == 0 {
+            self.tf_is_one = true;
+            self.tfs_decoded = true;
+            return Ok(());
+        }
         let m = self.block_len;
         let t_bytes = (m * usize::from(tw)).div_ceil(8);
         let t_slice = block
@@ -168,6 +208,10 @@ impl PostingsCursor {
         for v in self.tfs.iter_mut().take(m) {
             *v = v.saturating_add(1);
         }
+        if PROFILE {
+            prof.tf_blocks_decoded += 1;
+        }
+        self.tf_is_one = false;
         self.tfs_decoded = true;
         Ok(())
     }
@@ -182,24 +226,41 @@ impl PostingsCursor {
     }
 
     #[inline]
-    fn cur_tf(&mut self, reader: &LexicalReader<'_>) -> Result<u32, FormatError> {
-        self.ensure_tfs_decoded(reader)?;
-        Ok(self.tfs.get(self.pos_in_block).copied().unwrap_or(0))
+    fn cur_tf<const PROFILE: bool>(
+        &mut self,
+        reader: &LexicalReader<'_>,
+        prof: &mut Bm25ProfileCounters,
+    ) -> Result<u32, FormatError> {
+        if !self.tfs_decoded {
+            self.ensure_tfs_decoded::<PROFILE>(reader, prof)?;
+        }
+        if self.tf_is_one {
+            Ok(1)
+        } else {
+            Ok(self.tfs.get(self.pos_in_block).copied().unwrap_or(0))
+        }
     }
 
-    fn skip_blocks_below(
+    fn skip_blocks_below<const PROFILE: bool>(
         &mut self,
         reader: &LexicalReader<'_>,
         start_block: u32,
         non_ess_max: f32,
         thresh: f32,
+        prof: &mut Bm25ProfileCounters,
     ) -> Result<(), FormatError> {
         let mut b = start_block;
         while b < self.meta.skip_count {
             let entry = self.skip_entry(reader, b)?;
+            if PROFILE {
+                prof.skip_entries_inspected += 1;
+            }
             let bmax = self.w * entry.block_max_tf_norm * self.seg_max_scale;
             if bmax + non_ess_max + 1e-5 > thresh {
-                return self.load_block(reader, b);
+                return self.load_block::<PROFILE>(reader, b, prof);
+            }
+            if PROFILE {
+                prof.blocks_skipped += 1;
             }
             b += 1;
         }
@@ -207,25 +268,41 @@ impl PostingsCursor {
         Ok(())
     }
 
-    #[inline]
-    fn advance(&mut self, reader: &LexicalReader<'_>) -> Result<(), FormatError> {
+    fn skip_to<const PROFILE: bool>(
+        &mut self,
+        reader: &LexicalReader<'_>,
+        target: u32,
+        prof: &mut Bm25ProfileCounters,
+    ) -> Result<(), FormatError> {
         if self.exhausted {
             return Ok(());
         }
-        self.pos_in_block += 1;
-        if self.pos_in_block < self.block_len {
-            return Ok(());
-        }
-        if self.cur_block + 1 >= self.meta.skip_count {
-            self.exhausted = true;
-            return Ok(());
-        }
-        self.load_block(reader, self.cur_block + 1)
-    }
-
-    fn skip_to(&mut self, reader: &LexicalReader<'_>, target: u32) -> Result<(), FormatError> {
-        if self.exhausted {
-            return Ok(());
+        if self.block_len == 0 {
+            let mut lo = 0u32;
+            let mut hi = self.meta.skip_count;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let last = self.skip_entry(reader, mid)?.last_doc_id;
+                if PROFILE {
+                    prof.skip_entries_inspected += 1;
+                }
+                if last < target {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if lo >= self.meta.skip_count {
+                if PROFILE {
+                    prof.blocks_skipped += u64::from(self.meta.skip_count);
+                }
+                self.exhausted = true;
+                return Ok(());
+            }
+            if PROFILE && lo > 0 {
+                prof.blocks_skipped += u64::from(lo);
+            }
+            self.load_block::<PROFILE>(reader, lo, prof)?;
         }
         if let Some(cur) = self.cur_doc() {
             if cur >= target {
@@ -239,6 +316,9 @@ impl PostingsCursor {
             while lo < hi {
                 let mid = lo + (hi - lo) / 2;
                 let last = self.skip_entry(reader, mid)?.last_doc_id;
+                if PROFILE {
+                    prof.skip_entries_inspected += 1;
+                }
                 if last < target {
                     lo = mid + 1;
                 } else {
@@ -246,10 +326,16 @@ impl PostingsCursor {
                 }
             }
             if lo >= self.meta.skip_count {
+                if PROFILE {
+                    prof.blocks_skipped += u64::from(self.meta.skip_count - (self.cur_block + 1));
+                }
                 self.exhausted = true;
                 return Ok(());
             }
-            self.load_block(reader, lo)?;
+            if PROFILE && lo > self.cur_block + 1 {
+                prof.blocks_skipped += u64::from(lo - (self.cur_block + 1));
+            }
+            self.load_block::<PROFILE>(reader, lo, prof)?;
         }
         let slice = self
             .doc_ids
@@ -268,11 +354,12 @@ pub struct LexicalScratch {
     cursors: Vec<PostingsCursor>,
     prefix_max: Vec<f32>,
     heap: Vec<Bm25Hit>,
-    eval_ids: Vec<u32>,
-    eval_tfs: Vec<u32>,
-    eval_ws: Vec<f32>,
-    eval_scores: Vec<f32>,
+    win_scores: Vec<f64>,
+    win_dirty: Vec<u64>,
 }
+
+const WIN_SIZE: usize = 256;
+const WIN_WORDS: usize = WIN_SIZE / 64;
 
 impl LexicalScratch {
     pub fn new(max_terms: usize, max_k: usize, _max_docs: usize) -> Self {
@@ -282,10 +369,8 @@ impl LexicalScratch {
             cursors: vec![PostingsCursor::default(); cap_terms],
             prefix_max: vec![0.0; cap_terms],
             heap: Vec::with_capacity(cap_k),
-            eval_ids: vec![0u32; cap_terms],
-            eval_tfs: vec![0u32; cap_terms],
-            eval_ws: vec![0.0f32; cap_terms],
-            eval_scores: vec![0.0f32; cap_terms],
+            win_scores: vec![0.0f64; WIN_SIZE],
+            win_dirty: vec![0u64; WIN_WORDS],
         }
     }
 
@@ -293,10 +378,6 @@ impl LexicalScratch {
         if self.cursors.len() < n {
             self.cursors.resize_with(n, PostingsCursor::default);
             self.prefix_max.resize(n, 0.0);
-            self.eval_ids.resize(n, 0);
-            self.eval_tfs.resize(n, 0);
-            self.eval_ws.resize(n, 0.0);
-            self.eval_scores.resize(n, 0.0);
         }
     }
 }
@@ -357,33 +438,6 @@ fn is_allowed(allowed_bitset: Option<&[u64]>, doc_id: u32) -> bool {
     }
 }
 
-#[inline]
-fn accumulate_term_scores(
-    doc_ids: &[u32],
-    tfs: &[u32],
-    reader: &LexicalReader<'_>,
-    ws: &[f32],
-    c0: f32,
-    c1: f32,
-    scores: &mut [f32],
-) -> f64 {
-    let mut total = 0.0f64;
-    for i in 0..doc_ids.len() {
-        let (Some(&did), Some(&tf), Some(&w)) = (doc_ids.get(i), tfs.get(i), ws.get(i)) else {
-            continue;
-        };
-        let dl = reader.doc_len(did);
-        let tf_f = tf as f32;
-        let dl_f = dl as f32;
-        let s = w * tf_f / (tf_f + c0 + c1 * dl_f);
-        if let Some(slot) = scores.get_mut(i) {
-            *slot = s;
-        }
-        total += f64::from(s);
-    }
-    total
-}
-
 /// Document-at-a-time BM25 search with MaxScore and block-max pruning.
 /// Zero heap allocation when `scratch` and `out_hits` were pre-sized.
 #[allow(clippy::too_many_arguments)]
@@ -397,10 +451,59 @@ pub fn search_bm25_into(
     scratch: &mut LexicalScratch,
     out_hits: &mut Vec<Bm25Hit>,
 ) -> Result<(), FormatError> {
+    let _ = search_bm25_inner::<false>(
+        reader,
+        stats,
+        terms,
+        term_dfs,
+        allowed_bitset,
+        k,
+        scratch,
+        out_hits,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn search_bm25_profiled(
+    reader: &LexicalReader<'_>,
+    stats: &IndexLexicalStats,
+    terms: &[&str],
+    term_dfs: &[u64],
+    allowed_bitset: Option<&[u64]>,
+    k: usize,
+    scratch: &mut LexicalScratch,
+    out_hits: &mut Vec<Bm25Hit>,
+) -> Result<Bm25ProfileCounters, FormatError> {
+    search_bm25_inner::<true>(
+        reader,
+        stats,
+        terms,
+        term_dfs,
+        allowed_bitset,
+        k,
+        scratch,
+        out_hits,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_bm25_inner<const PROFILE: bool>(
+    reader: &LexicalReader<'_>,
+    stats: &IndexLexicalStats,
+    terms: &[&str],
+    term_dfs: &[u64],
+    allowed_bitset: Option<&[u64]>,
+    k: usize,
+    scratch: &mut LexicalScratch,
+    out_hits: &mut Vec<Bm25Hit>,
+) -> Result<Bm25ProfileCounters, FormatError> {
+    let mut prof = Bm25ProfileCounters::default();
     out_hits.clear();
     if k == 0 || reader.num_chunks() == 0 || terms.is_empty() || stats.avgdl <= 0.0 {
-        return Ok(());
+        return Ok(prof);
     }
+    let init_t0 = if PROFILE { Some(Instant::now()) } else { None };
 
     // Deduplicate query terms into scratch.eval_tfs / eval_ws? To preserve zero-alloc for arbitrary strings,
     // handle up to terms.len() cursors, merging identical term strings via linear scan (terms <= 12 typically).
@@ -439,17 +542,24 @@ pub fn search_bm25_into(
                 if idf > 0.0 {
                     let w = idf * (stats.k1 + 1.0);
                     if let Some(cur) = scratch.cursors.get_mut(n_active) {
-                        cur.init(reader, meta, w, seg_max_scale)?;
+                        cur.init::<PROFILE>(reader, meta, w, seg_max_scale, &mut prof)?;
                         n_active += 1;
                     }
                 }
             }
         }
     }
+    if PROFILE {
+        prof.active_terms = n_active as u64;
+        if let Some(t0) = init_t0 {
+            prof.init_ns = t0.elapsed().as_nanos() as u64;
+        }
+    }
 
     if n_active == 0 {
-        return Ok(());
+        return Ok(prof);
     }
+    let eval_t0 = if PROFILE { Some(Instant::now()) } else { None };
 
     // Sort active cursors by term_max_score ascending for MaxScore
     if let Some(active) = scratch.cursors.get_mut(..n_active) {
@@ -473,10 +583,26 @@ pub fn search_bm25_into(
         scratch.heap.reserve(k - scratch.heap.capacity());
     }
 
+    // Load block 0 for all initially essential cursors (pivot = 0 -> all)
+    for c in scratch.cursors.get_mut(..n_active).unwrap_or(&mut []) {
+        if !c.exhausted && c.block_len == 0 {
+            c.load_block::<PROFILE>(reader, 0, &mut prof)?;
+        }
+    }
+
     let mut pivot = 0usize;
-    loop {
-        if scratch.heap.len() >= k {
-            let thresh = scratch.heap.first().map_or(0.0, |h| h.score);
+    let num_docs = reader.num_chunks();
+    let mut win_start = 0u32;
+
+    while win_start < num_docs {
+        let heap_full = scratch.heap.len() >= k;
+        let mut thresh = if heap_full {
+            scratch.heap.first().map_or(0.0, |h| h.score)
+        } else {
+            -1.0
+        };
+
+        if heap_full {
             while pivot < n_active {
                 let pm = scratch.prefix_max.get(pivot).copied().unwrap_or(0.0);
                 if pm + 1e-5 > thresh {
@@ -489,148 +615,167 @@ pub fn search_bm25_into(
             }
         }
 
-        // Single pass over essential cursors [pivot..n_active] to find min_doc and its block-max ub
         let non_ess_max = if pivot == 0 {
             0.0
         } else {
             scratch.prefix_max.get(pivot - 1).copied().unwrap_or(0.0)
         };
-        let mut min_doc = u32::MAX;
-        let mut ess_ub = 0.0f32;
+
+        // Find minimum cur_doc among essential cursors to jump empty windows
+        let mut min_ess_doc = u32::MAX;
         for c in scratch.cursors.get(pivot..n_active).unwrap_or(&[]) {
             if let Some(d) = c.cur_doc() {
-                if d < min_doc {
-                    min_doc = d;
-                    ess_ub = c.cur_block_max;
-                } else if d == min_doc {
-                    ess_ub += c.cur_block_max;
+                if d < min_ess_doc {
+                    min_ess_doc = d;
                 }
             }
         }
-        if min_doc == u32::MAX {
+        if min_ess_doc == u32::MAX {
             break;
         }
-        let doc_id = min_doc;
-
-        if !is_allowed(allowed_bitset, doc_id) {
-            for c in scratch.cursors.get_mut(pivot..n_active).unwrap_or(&mut []) {
-                if c.cur_doc() == Some(doc_id) {
-                    c.advance(reader)?;
-                }
-            }
-            continue;
+        if min_ess_doc >= win_start.saturating_add(WIN_SIZE as u32) {
+            win_start = (min_ess_doc / WIN_SIZE as u32) * (WIN_SIZE as u32);
         }
+        let win_end = win_start.saturating_add(WIN_SIZE as u32).min(num_docs);
 
-        let ub = non_ess_max + ess_ub;
-
-        let thresh = if scratch.heap.len() >= k {
-            scratch.heap.first().map_or(0.0, |h| h.score)
-        } else {
-            -1.0
-        };
-
-        if scratch.heap.len() >= k && ub + 1e-5 <= thresh {
-            if pivot + 1 == n_active {
-                if let Some(c) = scratch.cursors.get_mut(pivot) {
-                    let next_b = c.cur_block + 1;
-                    c.skip_blocks_below(reader, next_b, non_ess_max, thresh)?;
-                }
-            } else {
-                for c in scratch.cursors.get_mut(pivot..n_active).unwrap_or(&mut []) {
-                    if c.cur_doc() == Some(doc_id) {
-                        c.advance(reader)?;
-                    }
-                }
-            }
-            continue;
-        }
-
-        // Evaluate essential matching terms first, then check non-essential terms descending
-        let mut m_cnt = 0usize;
+        // Accumulate all essential postings in [win_start, win_end) into L1-resident win_scores
         for c in scratch.cursors.get_mut(pivot..n_active).unwrap_or(&mut []) {
-            if c.cur_doc() == Some(doc_id) {
-                if let (Some(id_s), Some(tf_s), Some(w_s)) = (
-                    scratch.eval_ids.get_mut(m_cnt),
-                    scratch.eval_tfs.get_mut(m_cnt),
-                    scratch.eval_ws.get_mut(m_cnt),
-                ) {
-                    *id_s = doc_id;
-                    *tf_s = c.cur_tf(reader)?;
-                    *w_s = c.w;
-                    m_cnt += 1;
+            while !c.exhausted {
+                if let Some(first_d) = c.cur_doc() {
+                    if first_d >= win_end {
+                        break;
+                    }
+                } else {
+                    break;
                 }
+                // Check if entire remaining block can be skipped when single essential term remains
                 if pivot + 1 == n_active
-                    && scratch.heap.len() >= k
-                    && c.pos_in_block + 1 >= c.block_len
+                    && heap_full
+                    && c.cur_block_max + non_ess_max + 1e-5 <= thresh
                 {
                     let next_b = c.cur_block + 1;
-                    c.skip_blocks_below(reader, next_b, non_ess_max, thresh)?;
-                } else {
-                    c.advance(reader)?;
+                    c.skip_blocks_below::<PROFILE>(reader, next_b, non_ess_max, thresh, &mut prof)?;
+                    continue;
                 }
-            }
-        }
-
-        let mut score_f64 = accumulate_term_scores(
-            scratch.eval_ids.get(..m_cnt).unwrap_or(&[]),
-            scratch.eval_tfs.get(..m_cnt).unwrap_or(&[]),
-            reader,
-            scratch.eval_ws.get(..m_cnt).unwrap_or(&[]),
-            c0,
-            c1,
-            scratch.eval_scores.get_mut(..m_cnt).unwrap_or(&mut []),
-        );
-
-        let mut ne_ub = (score_f64 as f32) + non_ess_max;
-        if !(scratch.heap.len() >= k && ne_ub + 1e-5 <= thresh) {
-            let mut ne_cnt = 0usize;
-            for i in (0..pivot).rev() {
-                let term_max = scratch.cursors.get(i).map_or(0.0, |c| c.term_max_score);
-                if let Some(c) = scratch.cursors.get_mut(i) {
-                    c.skip_to(reader, doc_id)?;
-                    if c.cur_doc() == Some(doc_id) {
-                        if let (Some(id_s), Some(tf_s), Some(w_s)) = (
-                            scratch.eval_ids.get_mut(ne_cnt),
-                            scratch.eval_tfs.get_mut(ne_cnt),
-                            scratch.eval_ws.get_mut(ne_cnt),
-                        ) {
-                            *id_s = doc_id;
-                            *tf_s = c.cur_tf(reader)?;
-                            *w_s = c.w;
-                            ne_cnt += 1;
-                        }
+                c.ensure_tfs_decoded::<PROFILE>(reader, &mut prof)?;
+                let mut pos = c.pos_in_block;
+                let len = c.block_len;
+                let w = c.w;
+                let tf_one = c.tf_is_one;
+                while pos < len {
+                    let Some(&d) = c.doc_ids.get(pos) else {
+                        break;
+                    };
+                    if d >= win_end {
+                        break;
+                    }
+                    let slot = (d - win_start) as usize;
+                    let tf_f = if tf_one {
+                        1.0f32
                     } else {
-                        ne_ub -= term_max;
-                        if scratch.heap.len() >= k && ne_ub + 1e-5 <= thresh {
-                            break;
-                        }
+                        c.tfs.get(pos).copied().unwrap_or(0) as f32
+                    };
+                    let dl_f = reader.doc_len(d) as f32;
+                    let contrib = f64::from(w * tf_f / (tf_f + c0 + c1 * dl_f));
+                    if let (Some(ws), Some(wd)) = (
+                        scratch.win_scores.get_mut(slot),
+                        scratch.win_dirty.get_mut(slot >> 6),
+                    ) {
+                        *ws += contrib;
+                        *wd |= 1u64 << (slot & 63);
+                    }
+                    pos += 1;
+                }
+                c.pos_in_block = pos;
+                if pos >= len {
+                    if c.cur_block + 1 >= c.meta.skip_count {
+                        c.exhausted = true;
+                    } else if pivot + 1 == n_active && heap_full {
+                        let next_b = c.cur_block + 1;
+                        c.skip_blocks_below::<PROFILE>(
+                            reader,
+                            next_b,
+                            non_ess_max,
+                            thresh,
+                            &mut prof,
+                        )?;
+                    } else {
+                        c.load_block::<PROFILE>(reader, c.cur_block + 1, &mut prof)?;
                     }
                 }
             }
-            if ne_cnt > 0 {
-                score_f64 += accumulate_term_scores(
-                    scratch.eval_ids.get(..ne_cnt).unwrap_or(&[]),
-                    scratch.eval_tfs.get(..ne_cnt).unwrap_or(&[]),
-                    reader,
-                    scratch.eval_ws.get(..ne_cnt).unwrap_or(&[]),
-                    c0,
-                    c1,
-                    scratch.eval_scores.get_mut(..ne_cnt).unwrap_or(&mut []),
-                );
-            }
         }
-        let score = score_f64 as f32;
 
-        if scratch.heap.len() < k {
-            scratch.heap.push(Bm25Hit { doc_id, score });
-            let last = scratch.heap.len() - 1;
-            sift_up(&mut scratch.heap, last);
-        } else if score > thresh {
-            if let Some(top) = scratch.heap.first_mut() {
-                *top = Bm25Hit { doc_id, score };
+        // Drain dirty docs in [win_start, win_end)
+        for (wi, word_ref) in scratch.win_dirty.iter_mut().enumerate() {
+            let mut word = *word_ref;
+            if word == 0 {
+                continue;
             }
-            sift_down(&mut scratch.heap, 0);
+            *word_ref = 0;
+            let base = win_start + (wi as u32) * 64;
+            while word != 0 {
+                let bit = word.trailing_zeros();
+                word &= word - 1;
+                let slot = wi * 64 + bit as usize;
+                let mut score_f64 = scratch.win_scores.get(slot).copied().unwrap_or(0.0);
+                if let Some(ws) = scratch.win_scores.get_mut(slot) {
+                    *ws = 0.0;
+                }
+                let doc_id = base + bit;
+
+                if !is_allowed(allowed_bitset, doc_id) {
+                    continue;
+                }
+                if PROFILE {
+                    prof.docs_scored_exact += 1;
+                }
+
+                let heap_full_now = scratch.heap.len() >= k;
+                if heap_full_now {
+                    thresh = scratch.heap.first().map_or(0.0, |h| h.score);
+                    if (score_f64 as f32) + non_ess_max + 1e-5 <= thresh {
+                        continue;
+                    }
+                }
+
+                if pivot > 0 {
+                    let dl_f = reader.doc_len(doc_id) as f32;
+                    let mut ne_ub = (score_f64 as f32) + non_ess_max;
+                    for i in (0..pivot).rev() {
+                        let Some(c) = scratch.cursors.get_mut(i) else {
+                            continue;
+                        };
+                        let term_max = c.term_max_score;
+                        c.skip_to::<PROFILE>(reader, doc_id, &mut prof)?;
+                        if c.cur_doc() == Some(doc_id) {
+                            let tf_f = c.cur_tf::<PROFILE>(reader, &mut prof)? as f32;
+                            score_f64 += f64::from(c.w * tf_f / (tf_f + c0 + c1 * dl_f));
+                        } else {
+                            ne_ub -= term_max;
+                            if heap_full_now && ne_ub + 1e-5 <= thresh {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let score = score_f64 as f32;
+                if scratch.heap.len() < k {
+                    scratch.heap.push(Bm25Hit { doc_id, score });
+                    let last = scratch.heap.len() - 1;
+                    sift_up(&mut scratch.heap, last);
+                } else if let Some(top) = scratch.heap.first_mut() {
+                    let new_hit = Bm25Hit { doc_id, score };
+                    if hit_worse(*top, new_hit) {
+                        *top = new_hit;
+                        sift_down(&mut scratch.heap, 0);
+                    }
+                }
+            }
         }
+
+        win_start = win_end;
     }
 
     scratch.heap.sort_unstable_by(|a, b| {
@@ -639,7 +784,12 @@ pub fn search_bm25_into(
             .then_with(|| a.doc_id.cmp(&b.doc_id))
     });
     out_hits.extend_from_slice(&scratch.heap);
-    Ok(())
+    if PROFILE {
+        if let Some(t0) = eval_t0 {
+            prof.eval_ns = t0.elapsed().as_nanos() as u64;
+        }
+    }
+    Ok(prof)
 }
 
 pub fn search_bm25(
