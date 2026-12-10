@@ -13,6 +13,7 @@ pub enum TraceStage {
     Dense = 4,
     Fusion = 5,
     Pack = 6,
+    CandidateMerge = 7,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
