@@ -53,6 +53,9 @@ fn query_error(e: QueryError) -> CliError {
         }
         QueryError::InvalidK => CliError::Usage("k must be between 1 and 100".to_string()),
         QueryError::InvalidThreads => CliError::Usage("threads must be 1 or 2".to_string()),
+        QueryError::WorkerPanicked => {
+            CliError::Runtime("dense worker thread panicked during query".to_string())
+        }
         QueryError::BufferTooSmall { .. } => {
             CliError::Runtime("the engine result buffer was too small".to_string())
         }
