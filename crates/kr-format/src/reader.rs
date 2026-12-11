@@ -693,6 +693,11 @@ impl Segment {
                 "MULTI_VEC padded_dim mismatch",
             ));
         }
+        if (padded_dim as usize) > kr_kernels::MAX_MAXSIM_DIM {
+            return Err(FormatError::SectionMalformed(
+                "MULTI_VEC padded_dim exceeds MAX_MAXSIM_DIM",
+            ));
+        }
         if num_chunks != self.header.num_chunks {
             return Err(FormatError::SectionMalformed(
                 "MULTI_VEC num_chunks mismatch",

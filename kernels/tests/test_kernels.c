@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../include/kr_kernels.h"
 #include "../src/kr_kernels_internal.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -594,6 +595,46 @@ int main(void) {
         float r_avx = kr_i8_maxsim_avx2(mq, qs1, 1, md, ds2, 2, 65);
         CHECK(fabsf(r_ref - r_avx) <= 1e-6f);
         CHECK(r_ref > 5.0f);
+
+        /* Max positive / negative dot product at KR_MAXSIM_MAX_DIM (133120) and odd 133119 */
+        {
+            int8_t *max_q = (int8_t *)malloc(KR_MAXSIM_MAX_DIM);
+            int8_t *max_d = (int8_t *)malloc(KR_MAXSIM_MAX_DIM);
+            CHECK(max_q != NULL && max_d != NULL);
+            memset(max_q, 127, KR_MAXSIM_MAX_DIM);
+            memset(max_d, 127, KR_MAXSIM_MAX_DIM);
+            float u1[1] = {1.0f};
+            float pos_r = kr_i8_maxsim_ref(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM);
+            float pos_a = kr_i8_maxsim_avx2(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM);
+            CHECK(pos_r == pos_a && isfinite(pos_r) && pos_r > 2.1e9f);
+
+            memset(max_d, (int)(int8_t)-127, KR_MAXSIM_MAX_DIM);
+            float neg_r = kr_i8_maxsim_ref(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM);
+            float neg_a = kr_i8_maxsim_avx2(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM);
+            CHECK(neg_r == neg_a && isfinite(neg_r) && neg_r < -2.1e9f);
+
+            float odd_r = kr_i8_maxsim_ref(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM - 1);
+            float odd_a = kr_i8_maxsim_avx2(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM - 1);
+            CHECK(odd_r == odd_a);
+
+            /* Above KR_MAXSIM_MAX_DIM returns 0.0f safely in C */
+            CHECK(kr_i8_maxsim_ref(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM + 1) == 0.0f);
+            CHECK(kr_i8_maxsim_avx2(max_q, u1, 1, max_d, u1, 1, KR_MAXSIM_MAX_DIM + 1) == 0.0f);
+            free(max_q);
+            free(max_d);
+        }
+
+        /* Finite scale overflow edge cases: FLT_MAX * FLT_MAX with dot=0 -> 0.0f (never NaN), dot=1 -> FLT_MAX (never Inf) */
+        {
+            int8_t zq[64] = {0}, zd[64] = {0}, oq[64] = {1}, od[64] = {1};
+            float fmax[1] = {FLT_MAX};
+            float z_r = kr_i8_maxsim_ref(zq, fmax, 1, zd, fmax, 1, 64);
+            float z_a = kr_i8_maxsim_avx2(zq, fmax, 1, zd, fmax, 1, 64);
+            CHECK(z_r == 0.0f && z_a == 0.0f);
+            float o_r = kr_i8_maxsim_ref(oq, fmax, 1, od, fmax, 1, 64);
+            float o_a = kr_i8_maxsim_avx2(oq, fmax, 1, od, fmax, 1, 64);
+            CHECK(o_r == FLT_MAX && o_a == FLT_MAX);
+        }
 
         /* 1,000,000 randomized differential cases across odd/aligned dims and unaligned pointers */
         size_t maxsim_iters = per_kernel;

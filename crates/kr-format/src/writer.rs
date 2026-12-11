@@ -129,10 +129,15 @@ impl SegmentBuilder {
                 "multi-vector dim and max_tokens_per_doc must be > 0",
             ));
         }
-        let _ = u32::try_from(dim)
+        let pdim = u32::try_from(dim)
             .ok()
             .and_then(|d| d.div_ceil(64).checked_mul(64))
             .ok_or(FormatError::InvalidInput("multi-vector dim overflow"))?;
+        if (pdim as usize) > kr_kernels::MAX_MAXSIM_DIM {
+            return Err(FormatError::InvalidInput(
+                "multi-vector padded_dim exceeds MAX_MAXSIM_DIM",
+            ));
+        }
         self.mv_enabled = true;
         self.mv_dim = dim;
         self.mv_max_tokens_per_doc = max_tokens_per_doc;

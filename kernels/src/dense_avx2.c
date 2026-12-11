@@ -1,4 +1,5 @@
 #include "kr_kernels_internal.h"
+#include <float.h>
 #include <immintrin.h>
 #include <math.h>
 
@@ -493,26 +494,28 @@ float kr_i8_maxsim_avx2(
     size_t n_d,
     size_t padded_dim
 ) {
-    if (n_q == 0 || n_d == 0 || padded_dim == 0) {
+    if (n_q == 0 || n_d == 0 || padded_dim == 0 || padded_dim > KR_MAXSIM_MAX_DIM) {
         return 0.0f;
     }
     double total = 0.0;
     for (size_t qi = 0; qi < n_q; qi++) {
         const int8_t *q = q_vecs + qi * padded_dim;
-        float qsc = q_scales[qi];
-        float best = -INFINITY;
+        double qsc = (double)q_scales[qi];
+        double best = -INFINITY;
         for (size_t dj = 0; dj < n_d; dj++) {
             const int8_t *d = d_vecs + dj * padded_dim;
             if (dj + 2 < n_d) {
                 _mm_prefetch((const char *)(d_vecs + (dj + 2) * padded_dim), _MM_HINT_T0);
             }
             int32_t dot = i8_dot_any_avx2(q, d, padded_dim);
-            float sim = (float)dot * (qsc * d_scales[dj]);
+            double sim = (double)dot * (qsc * (double)d_scales[dj]);
             if (sim > best) {
                 best = sim;
             }
         }
-        total += (double)best;
+        total += best;
     }
+    if (total > (double)FLT_MAX) return FLT_MAX;
+    if (total < -(double)FLT_MAX) return -FLT_MAX;
     return (float)total;
 }

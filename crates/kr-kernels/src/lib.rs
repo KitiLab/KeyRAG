@@ -1428,6 +1428,10 @@ pub fn f32_sdpa(
     Ok(())
 }
 
+/// Maximum supported MaxSim dimension (`133120`, largest multiple of 64 where
+/// `133120 * 127 * 127 = 2,147,092,480 <= i32::MAX`).
+pub const MAX_MAXSIM_DIM: usize = 133_120;
+
 /// Scalar reference MaxSim over quantized int8 token vectors (`[-127, 127]`) with per-token f32 scales.
 pub fn i8_maxsim_scalar_ref(
     q_vecs: &[i8],
@@ -1438,6 +1442,11 @@ pub fn i8_maxsim_scalar_ref(
     n_d: usize,
     padded_dim: usize,
 ) -> Result<f32, KernelError> {
+    if padded_dim > MAX_MAXSIM_DIM {
+        return Err(KernelError::InvalidLength(
+            "padded_dim exceeds MAX_MAXSIM_DIM (133120)",
+        ));
+    }
     if n_q == 0 || n_d == 0 || padded_dim == 0 {
         return Ok(0.0);
     }
@@ -1468,22 +1477,22 @@ pub fn i8_maxsim_scalar_ref(
     let mut total = 0.0f64;
     for qi in 0..n_q {
         let q = &q_vecs[qi * padded_dim..(qi + 1) * padded_dim];
-        let qsc = q_scales[qi];
-        let mut best = f32::NEG_INFINITY;
+        let qsc = f64::from(q_scales[qi]);
+        let mut best = f64::NEG_INFINITY;
         for dj in 0..n_d {
             let d = &d_vecs[dj * padded_dim..(dj + 1) * padded_dim];
             let mut dot = 0i32;
             for k in 0..padded_dim {
                 dot += i32::from(q[k]) * i32::from(d[k]);
             }
-            let sim = (dot as f32) * (qsc * d_scales[dj]);
+            let sim = f64::from(dot) * (qsc * f64::from(d_scales[dj]));
             if sim > best {
                 best = sim;
             }
         }
-        total += f64::from(best);
+        total += best;
     }
-    Ok(total as f32)
+    Ok(total.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32)
 }
 
 /// Computes `MaxSim(Q, D) = sum_i max_j dot(q_i, d_j)` with runtime ISA dispatch (AVX2/scalar).
@@ -1496,6 +1505,11 @@ pub fn i8_maxsim(
     n_d: usize,
     padded_dim: usize,
 ) -> Result<f32, KernelError> {
+    if padded_dim > MAX_MAXSIM_DIM {
+        return Err(KernelError::InvalidLength(
+            "padded_dim exceeds MAX_MAXSIM_DIM (133120)",
+        ));
+    }
     if n_q == 0 || n_d == 0 || padded_dim == 0 {
         return Ok(0.0);
     }
@@ -1605,5 +1619,33 @@ mod maxsim_tests {
         let d_u8: Vec<u8> = d.iter().map(|&x| x as u8).collect();
         let got_b = i8_maxsim_bytes(&q, &qs, 3, &d_u8, &ds, 5, 65).unwrap();
         assert!((got_b - exp).abs() <= 1e-5);
+
+        // Enforce MAX_MAXSIM_DIM (133120) boundary & finite scale overflow clamping
+        assert!(i8_maxsim(&[], &[], 0, &[], &[], 0, MAX_MAXSIM_DIM + 1).is_err());
+        assert!(i8_maxsim_scalar_ref(&[], &[], 0, &[], &[], 0, MAX_MAXSIM_DIM + 1).is_err());
+        let z = vec![0i8; 64];
+        assert_eq!(
+            i8_maxsim(&z, &[f32::MAX], 1, &z, &[f32::MAX], 1, 64).unwrap(),
+            0.0
+        );
+        let ones = vec![1i8; 64];
+        assert_eq!(
+            i8_maxsim(&ones, &[f32::MAX], 1, &ones, &[f32::MAX], 1, 64).unwrap(),
+            f32::MAX
+        );
+        #[cfg(not(miri))]
+        {
+            let max_q = vec![127i8; MAX_MAXSIM_DIM];
+            let max_d = vec![127i8; MAX_MAXSIM_DIM];
+            let neg_d = vec![-127i8; MAX_MAXSIM_DIM];
+            assert_eq!(
+                i8_maxsim(&max_q, &[1.0], 1, &max_d, &[1.0], 1, MAX_MAXSIM_DIM).unwrap(),
+                i8_maxsim_scalar_ref(&max_q, &[1.0], 1, &max_d, &[1.0], 1, MAX_MAXSIM_DIM).unwrap()
+            );
+            assert_eq!(
+                i8_maxsim(&max_q, &[1.0], 1, &neg_d, &[1.0], 1, MAX_MAXSIM_DIM).unwrap(),
+                i8_maxsim_scalar_ref(&max_q, &[1.0], 1, &neg_d, &[1.0], 1, MAX_MAXSIM_DIM).unwrap()
+            );
+        }
     }
 }
