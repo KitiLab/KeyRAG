@@ -10,6 +10,7 @@
 )]
 
 pub mod lifecycle;
+pub mod maxsim;
 pub mod trace;
 
 use std::collections::HashMap;
@@ -25,6 +26,10 @@ use kr_index::dense::{
 use kr_index::lexical::{IndexLexicalStats, LexicalReader, SEC_DICT};
 use kr_models::analyzer::{analyze_into_scratch, AnalyzerScratch};
 
+pub use maxsim::{
+    rerank_maxsim, MaxSimContext, MaxSimRerankConfig, MaxSimRerankError, MaxSimRerankScratch,
+    MaxSimReranker,
+};
 pub use trace::{TraceEvent, TraceRing, TraceStage};
 
 const SEC_PERMS: u32 = 11;

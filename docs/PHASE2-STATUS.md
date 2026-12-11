@@ -1,7 +1,7 @@
 # Phase 2 Status
 
-- **Current Work Package:** WP-C (WPC-02 / Brief 205-A: MaxSim contract hardening & reranker qualification prep)
-- **Last Updated (UTC):** `2026-12-10T16:08:00Z`
+- **Current Work Package:** WP-C (WPC-03 / Brief 205-B: MaxSim reranker integration & empirical qualification)
+- **Last Updated (UTC):** `2026-12-11T09:10:00Z`
 
 ## Work Package A Milestones (Complete)
 
@@ -27,7 +27,8 @@
 | Milestone | Branch | Status | PR | Merge SHA (`main`) |
 | :--- | :--- | :--- | :--- | :--- |
 | WPC-01: Multi-vector section 33, token encoder & MaxSim kernel (Brief 201) | `phase2/brief-201-multivector-maxsim` | Merged (CI run `48575541133`, 6/6 jobs pass; opt-in foundation, experimental & disabled by default) | `#60` | `950233d78ee9b3c87ac9a2af734fc706eb114c7c` |
-| WPC-02: MaxSim contract hardening & qualification prep (Brief 205-A) | `phase2/brief-205a-maxsim-contract` | Active | — | — |
+| WPC-02: MaxSim contract hardening & qualification prep (Brief 205-A) | `phase2/brief-205a-maxsim-contract` | Merged (CI run `48591235576`, attempt 2, 6/6 jobs pass; independent reviewer APPROVE) | `#61` | `21fddadccb699c773bdf329df3803ea4a63b09b2` |
+| WPC-03: MaxSim reranker integration & empirical qualification (Brief 205-B) | `phase2/brief-205b-maxsim-qualification` | Active | — | — |
 
 ## D-001 Summary
 
@@ -38,10 +39,13 @@
 
 ```bash
 git checkout main && git pull --ff-only
-# Current: WPC-02 (Brief 205-A: MaxSim contract hardening, provenance proposal & Brief 205-B qualification protocol)
+# Current: WPC-03 (Brief 205-B: opt-in MaxSim reranker + qualification matrix)
+# Result: 0/144 configurations improved nDCG@10 vs the Phase 1 hybrid baseline;
+#   section-33 storage overhead is +336% (cap 4) to +2679% (cap 32) on actual documents.
+#   Outcome recorded in docs/BRIEF-205B-QUALIFICATION.md §5. ADR-0011 remains PROPOSED.
 # Note: Section 33 multi-vector storage & MaxSim remain opt-in, experimental, and disabled by default in Engine::query.
-# Next after Brief 205-A merges:
-#   - Update WPC-02 merge SHA in docs/PHASE2-STATUS.md
-#   - Execute Brief 205-B qualification matrix (quality, latency, storage vs Phase 1 hybrid baseline)
+# Next:
+#   - Owner review of the Brief 205-B outcome (no reranker shipped by default)
 #   - Run paired Linux KR-HW-1 benchmarks when a bench-ready Linux host is available
+#   - Decide whether any late-interaction-trained model work is worth a new brief
 ```
