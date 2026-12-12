@@ -1,0 +1,24 @@
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running `target/release/examples/maxsim_qualify --krm bench/baselines/.cache/minilm-l6-v2-i8.krm --datasets scifact,nfcorpus --out /tmp/kr-205b-fixed2`
+run_id=1797059200 krm=bench/baselines/.cache/minilm-l6-v2-i8.krm dim=384 isa=Avx2 docs_seq_len=128
+== scifact: 5183 docs, 300 queries ==
+baseline scifact: ndcg@10=0.7301 recall@10=0.8546 recall@100=0.9683 (n=300) | hybrid p50=1.107ms p95=2.717ms p99=5.522ms
+storage scifact normalize=true: docs=5183 avg_tok=32.00 max_tok=32 eval_total=70659360B mv_sec=64393664B | cap16 overhead=+1340.31% (6216B/doc)
+  encode scifact norm=true n_q=8: p50=32.444 p95=64.653 p99=95.722 ms, avg_q_tokens=7.98
+  encode scifact norm=true n_q=16: p50=31.272 p95=64.576 p99=87.533 ms, avg_q_tokens=14.84
+  encode scifact norm=true n_q=32: p50=29.800 p95=63.097 p99=96.644 ms, avg_q_tokens=20.14
+storage scifact normalize=false: docs=5183 avg_tok=32.00 max_tok=32 eval_total=70659360B mv_sec=64393664B | cap16 overhead=+1340.31% (6216B/doc)
+  encode scifact norm=false n_q=8: p50=35.178 p95=79.152 p99=131.899 ms, avg_q_tokens=7.98
+  encode scifact norm=false n_q=16: p50=32.309 p95=63.539 p99=96.605 ms, avg_q_tokens=14.84
+  encode scifact norm=false n_q=32: p50=35.243 p95=72.246 p99=126.315 ms, avg_q_tokens=20.14
+== nfcorpus: 3633 docs, 323 queries ==
+baseline nfcorpus: ndcg@10=0.3627 recall@10=0.1731 recall@100=0.3120 (n=323) | hybrid p50=0.449ms p95=1.010ms p99=1.246ms
+storage nfcorpus normalize=true: docs=3633 avg_tok=32.00 max_tok=32 eval_total=49663520B mv_sec=45129480B | cap16 overhead=+1339.20% (6216B/doc)
+  encode nfcorpus norm=true n_q=8: p50=9.817 p95=21.955 p99=37.487 ms, avg_q_tokens=4.51
+  encode nfcorpus norm=true n_q=16: p50=9.842 p95=20.895 p99=29.529 ms, avg_q_tokens=4.95
+  encode nfcorpus norm=true n_q=32: p50=10.020 p95=27.751 p99=43.172 ms, avg_q_tokens=5.00
+storage nfcorpus normalize=false: docs=3633 avg_tok=32.00 max_tok=32 eval_total=49663520B mv_sec=45129480B | cap16 overhead=+1339.20% (6216B/doc)
+  encode nfcorpus norm=false n_q=8: p50=12.418 p95=24.316 p99=34.087 ms, avg_q_tokens=4.51
+  encode nfcorpus norm=false n_q=16: p50=11.337 p95=27.092 p99=47.114 ms, avg_q_tokens=4.95
+  encode nfcorpus norm=false n_q=32: p50=11.389 p95=28.398 p99=43.562 ms, avg_q_tokens=5.00
+wrote 144 matrix rows to /tmp/kr-205b-fixed2/maxsim-matrix.jsonl and 4 storage rows to /tmp/kr-205b-fixed2/maxsim-storage.jsonl

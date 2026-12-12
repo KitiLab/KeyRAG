@@ -28,7 +28,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | WPC-01: Multi-vector section 33, token encoder & MaxSim kernel (Brief 201) | `phase2/brief-201-multivector-maxsim` | Merged (CI run `48575541133`, 6/6 jobs pass; opt-in foundation, experimental & disabled by default) | `#60` | `950233d78ee9b3c87ac9a2af734fc706eb114c7c` |
 | WPC-02: MaxSim contract hardening & qualification prep (Brief 205-A) | `phase2/brief-205a-maxsim-contract` | Merged (CI run `48591235576`, attempt 2, 6/6 jobs pass; independent reviewer APPROVE) | `#61` | `21fddadccb699c773bdf329df3803ea4a63b09b2` |
-| WPC-03: MaxSim reranker integration & empirical qualification (Brief 205-B) | `phase2/brief-205b-maxsim-qualification` | Active | — | — |
+| WPC-03: MaxSim reranker integration & empirical qualification (Brief 205-B) | `phase2/brief-205b-maxsim-qualification` | Draft PR; review changes addressed, awaiting re-review | `#62` | — |
 
 ## D-001 Summary
 

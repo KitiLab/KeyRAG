@@ -49,7 +49,7 @@ the owner approves the format change.
 
 Qualification outcome (see [BRIEF-205B-QUALIFICATION.md](../BRIEF-205B-QUALIFICATION.md) §5): every
 one of `144` MaxSim configurations lost `nDCG@10` against the Phase 1 hybrid baseline
-(`scifact` best `-0.1300`, `nfcorpus` best `-0.0384`). No reranker is shipped by default.
+(`scifact` best `-0.0998`, `nfcorpus` best `-0.0259`). No reranker is shipped by default.
 
 ## Compatibility Rules
 

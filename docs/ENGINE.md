@@ -37,9 +37,9 @@ Qualification command and result:
 ```bash
 cargo run --release -p kr-engine --example maxsim_qualify --locked -- \
   --krm bench/baselines/.cache/minilm-l6-v2-i8.krm \
-  --datasets scifact,nfcorpus --out /tmp/kr-205b
+  --datasets scifact,nfcorpus --out /tmp/kr-205b-fixed2
 ```
-All `144` configurations lost `nDCG@10` against the Phase 1 hybrid baseline (best `scifact -0.1300`, best `nfcorpus -0.0384`), with section-33 storage overhead of `+336%` to `+2679%` on actual documents. See [BRIEF-205B-QUALIFICATION.md](BRIEF-205B-QUALIFICATION.md) §5. The reranker is not enabled by default and is not recommended for use.
+All `144` configurations lost `nDCG@10` against the Phase 1 hybrid baseline (best `scifact -0.0998`, best `nfcorpus -0.0259`), with section-33 storage overhead of `+336%` to `+2679%` on actual documents. See [BRIEF-205B-QUALIFICATION.md](BRIEF-205B-QUALIFICATION.md) §5. The reranker is not enabled by default and is not recommended for use.
 
 ## Running Parity & Speed Evaluation
 ```bash

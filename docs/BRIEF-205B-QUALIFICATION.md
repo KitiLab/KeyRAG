@@ -28,9 +28,9 @@ For every matrix cell, record:
 
 1. **Quality:** `nDCG@10`, `Recall@10`, `Recall@100`, and exact delta vs Phase 1 hybrid baseline.
 2. **Latency (separated):**
-   - Query token-embedding latency (`encode_token_vectors_f32`),
+   - Query token encode + int8 quantization latency (`MaxSimReranker::encode_query`: WordPiece + transformer + per-token quantization),
    - MaxSim reranker latency (`p50`, `p95`, `p99`),
-   - Combined retrieval + reranker latency (`p50`, `p95`, `p99`).
+   - Combined retrieval + reranker latency (`p50`, `p95`, `p99`), measured from before `Engine::query` to after rerank.
 3. **Storage (realistic distributions):**
    - Actual average and max stored token vectors per document on `SciFact` and `NFCorpus` (do **not** assume every document hits `max_tokens_per_doc` unless reporting a separate worst-case bound),
    - Actual multi-vector bytes/doc, total index bytes, and `%` overhead vs baseline segment without section `33`,
@@ -38,11 +38,13 @@ For every matrix cell, record:
 4. **Work & Allocations:** Shortlist size and scored document count. The warmed rerank path is covered by an allocation **test** (`CountingAlloc == 0`); per-query heap allocation counts in the qualification workload are **NOT MEASURED** and are not claimed.
 5. **Environment policy:** Label all macOS timings `DEVELOPMENT REFERENCE ONLY`; official `KR-HW-1` Linux results remain `NOT MEASURED / BLOCKED` until run on a bench-ready Linux host.
 
-## 5. Qualification Result (2026-12-11, run `1796973977`)
+## 5. Qualification Result (2026-12-12, corrected run `1797059200`)
 
 **Outcome: NOT WORTH THE STORAGE/PERFORMANCE COST under the tested encoder. `MiniLM-L6-v2` token-vector MaxSim is NOT QUALIFIED for opt-in use. Provenance remains blocked (ADR-0011 Proposed).**
 
 Every one of the `144` measured configurations loses `nDCG@10` against the unchanged Phase 1 hybrid baseline. No configuration is positive on either dataset. The `MiniLM-L6-v2` token vectors are not late-interaction trained, and this experiment does not show otherwise.
+
+This is the **corrected** run. The first matrix (commits `58da6a5` / `558f850`) was invalidated by independent review because of three implementation defects; see §5.9. The values below replace it and must be the only numbers cited.
 
 ### 5.1 Measured baseline (unchanged Phase 1 hybrid)
 
@@ -50,26 +52,28 @@ Every one of the `144` measured configurations loses `nDCG@10` against the uncha
 
 | Dataset | nDCG@10 | Recall@10 | Recall@100 | Hybrid p50 (ms) |
 | :--- | ---: | ---: | ---: | ---: |
-| `scifact` | `0.7301` | `0.8546` | `0.9683` | `1.351` |
-| `nfcorpus` | `0.3627` | `0.1731` | `0.3120` | `0.274` |
+| `scifact` | `0.7301` | `0.8546` | `0.9683` | `1.107` |
+| `nfcorpus` | `0.3627` | `0.1731` | `0.3120` | `0.449` |
+
+Quality is identical to the first run (the baseline does not depend on the reranker fix). Baseline latency was re-measured on the corrected run and is used consistently in §5.4.
 
 ### 5.2 Quality matrix summary (all `144` runs)
 
 | Dataset | Configs | Configs with `nDCG@10` gain | Best `nDCG@10` (delta) | Worst `nDCG@10` (delta) | Mean delta |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `scifact` | 72 | **0** | `0.6001` (`-0.1300`) | `0.2623` (`-0.4678`) | `-0.2749` |
-| `nfcorpus` | 72 | **0** | `0.3243` (`-0.0384`) | `0.1836` (`-0.1791`) | `-0.0924` |
+| `scifact` | 72 | **0** | `0.6304` (`-0.0998`) | `0.2843` (`-0.4459`) | `-0.2371` |
+| `nfcorpus` | 72 | **0** | `0.3368` (`-0.0259`) | `0.2059` (`-0.1568`) | `-0.0779` |
 
-Best cells: `scifact` `normalize_tokens=true, shortlist=20, n_q=32, n_d=32`; `nfcorpus` `normalize_tokens=true, shortlist=20, n_q=16, n_d=16`. `normalize_tokens=false` is worse on both datasets (`scifact` best `0.5579`, `-0.1723`; `nfcorpus` best `0.3163`, `-0.0464`).
+Best cells: `scifact` `normalize_tokens=true, shortlist=20, n_q=32, n_d=32`; `nfcorpus` `normalize_tokens=true, shortlist=20, n_q=16, n_d=32`. `normalize_tokens=false` is worse on both datasets (`scifact` best `0.5952`, `-0.1349`; `nfcorpus` best `0.3232`, `-0.0395`).
 
-`Recall@10` was measured for all `144` cells and is also negative in every cell. It is not omitted or approximated:
+`Recall@10` was measured for all `144` cells. It is not omitted or approximated:
 
 | Dataset | Best `Recall@10` (delta) | Worst `Recall@10` (delta) | Mean delta | Configs with gain |
 | :--- | ---: | ---: | ---: | ---: |
-| `scifact` | `0.7718` (`-0.0828`) | `0.3929` (`-0.4617`) | `-0.2277` | **0** |
-| `nfcorpus` | `0.1620` (`-0.0111`) | `0.0845` (`-0.0886`) | `-0.0400` | **0** |
+| `scifact` | `0.7994` (`-0.0551`) | `0.4149` (`-0.4397`) | `-0.1814` | **0** |
+| `nfcorpus` | `0.1660` (`-0.0072`) | `0.0869` (`-0.0862`) | `-0.0375` | **0** |
 
-The best `Recall@10` cells are the same configurations as the best `nDCG@10` cells (`scifact` `normalize=true, S=20, n_q=32, n_d=32`; `nfcorpus` `normalize=true, S=20, n_q=16, n_d=16`).
+The best `nDCG@10` cells are also the best `Recall@10` cells on `scifact` (`n_q=32, n_d=32`) but not on `nfcorpus`: best `Recall@10` is `n_q=8, n_d=32` (`0.165966`), while best `nDCG@10` is `n_q=16, n_d=32` (`0.336836`). Both remain strongly negative.
 
 `Recall@100` is unchanged everywhere (`0.9683` / `0.3120`) because the shortlist is drawn from the frozen baseline top-100 and reordering inside it cannot add or remove a relevant document.
 
@@ -79,37 +83,37 @@ The best `Recall@10` cells are the same configurations as the best `nDCG@10` cel
 
 | `n_q` | `n_d` | nDCG@10 | delta | Recall@10 | Recall@100 | Rerank p50/p95/p99 (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 | 4 | 0.3848 | -0.3453 | 0.5591 | 0.9683 | 0.088 / 0.163 / 3.130 |
-| 8 | 8 | 0.4293 | -0.3009 | 0.5906 | 0.9683 | 0.109 / 0.198 / 0.273 |
-| 8 | 16 | 0.4899 | -0.2402 | 0.6280 | 0.9683 | 0.191 / 0.307 / 0.363 |
-| 8 | 32 | 0.4787 | -0.2515 | 0.6385 | 0.9683 | 0.311 / 0.463 / 0.573 |
-| 16 | 4 | 0.4332 | -0.2969 | 0.6181 | 0.9683 | 0.108 / 0.166 / 0.243 |
-| 16 | 8 | 0.4680 | -0.2622 | 0.6243 | 0.9683 | 0.183 / 0.285 / 0.395 |
-| 16 | 16 | 0.5475 | -0.1826 | 0.7167 | 0.9683 | 0.299 / 0.460 / 0.564 |
-| 16 | 32 | 0.5518 | -0.1784 | 0.7098 | 0.9683 | 0.508 / 0.719 / 0.856 |
-| 32 | 4 | 0.4313 | -0.2989 | 0.6252 | 0.9683 | 0.138 / 0.208 / 0.285 |
-| 32 | 8 | 0.4812 | -0.2489 | 0.6292 | 0.9683 | 0.226 / 0.390 / 0.553 |
-| 32 | 16 | 0.5705 | -0.1597 | 0.7243 | 0.9683 | 0.381 / 0.581 / 0.785 |
-| 32 | 32 | 0.5792 | -0.1510 | 0.7340 | 0.9683 | 0.681 / 1.001 / 1.248 |
+| 8 | 4 | 0.3865 | -0.3436 | 0.5790 | 0.9683 | 0.094 / 0.288 / 0.530 |
+| 8 | 8 | 0.4569 | -0.2732 | 0.6422 | 0.9683 | 0.138 / 0.549 / 0.978 |
+| 8 | 16 | 0.5305 | -0.1996 | 0.6613 | 0.9683 | 0.233 / 0.719 / 0.987 |
+| 8 | 32 | 0.5347 | -0.1954 | 0.6848 | 0.9683 | 0.422 / 1.481 / 1.896 |
+| 16 | 4 | 0.4430 | -0.2872 | 0.6329 | 0.9683 | 0.139 / 0.335 / 0.572 |
+| 16 | 8 | 0.5094 | -0.2208 | 0.6918 | 0.9683 | 0.216 / 0.668 / 1.013 |
+| 16 | 16 | 0.5849 | -0.1452 | 0.7304 | 0.9683 | 0.377 / 0.924 / 1.386 |
+| 16 | 32 | 0.5925 | -0.1377 | 0.7440 | 0.9683 | 0.669 / 1.626 / 2.769 |
+| 32 | 4 | 0.4560 | -0.2741 | 0.6266 | 0.9683 | 0.224 / 0.493 / 0.844 |
+| 32 | 8 | 0.5315 | -0.1986 | 0.7081 | 0.9683 | 0.309 / 0.625 / 0.724 |
+| 32 | 16 | 0.6028 | -0.1274 | 0.7517 | 0.9683 | 0.577 / 1.131 / 1.720 |
+| 32 | 32 | 0.6224 | -0.1077 | 0.7851 | 0.9683 | 0.986 / 1.752 / 2.058 |
 
 `nfcorpus`:
 
 | `n_q` | `n_d` | nDCG@10 | delta | Recall@10 | Recall@100 | Rerank p50/p95/p99 (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 | 4 | 0.2398 | -0.1229 | 0.1164 | 0.3120 | 0.059 / 0.105 / 0.155 |
-| 8 | 8 | 0.2677 | -0.0950 | 0.1331 | 0.3120 | 0.088 / 0.152 / 0.207 |
-| 8 | 16 | 0.2894 | -0.0732 | 0.1373 | 0.3120 | 0.140 / 0.209 / 0.304 |
-| 8 | 32 | 0.3012 | -0.0615 | 0.1439 | 0.3120 | 0.284 / 0.452 / 0.660 |
-| 16 | 4 | 0.2389 | -0.1238 | 0.1194 | 0.3120 | 0.061 / 0.133 / 0.192 |
-| 16 | 8 | 0.2662 | -0.0964 | 0.1305 | 0.3120 | 0.088 / 0.156 / 0.239 |
-| 16 | 16 | 0.2942 | -0.0685 | 0.1419 | 0.3120 | 0.159 / 0.277 / 0.346 |
-| 16 | 32 | 0.3081 | -0.0546 | 0.1476 | 0.3120 | 0.299 / 0.538 / 0.684 |
-| 32 | 4 | 0.2383 | -0.1244 | 0.1175 | 0.3120 | 0.195 / 0.965 / 9.381 |
-| 32 | 8 | 0.2659 | -0.0968 | 0.1305 | 0.3120 | 0.278 / 1.452 / 6.858 |
-| 32 | 16 | 0.2939 | -0.0688 | 0.1419 | 0.3120 | 0.496 / 4.196 / 13.611 |
-| 32 | 32 | 0.3080 | -0.0547 | 0.1470 | 0.3120 | 0.920 / 7.059 / 17.680 |
+| 8 | 4 | 0.2507 | -0.1120 | 0.1170 | 0.3120 | 0.082 / 0.218 / 0.372 |
+| 8 | 8 | 0.2793 | -0.0834 | 0.1295 | 0.3120 | 0.117 / 0.353 / 0.445 |
+| 8 | 16 | 0.3097 | -0.0529 | 0.1460 | 0.3120 | 0.210 / 0.621 / 0.951 |
+| 8 | 32 | 0.3231 | -0.0396 | 0.1592 | 0.3120 | 0.366 / 1.069 / 1.462 |
+| 16 | 4 | 0.2508 | -0.1119 | 0.1178 | 0.3120 | 0.084 / 0.271 / 0.494 |
+| 16 | 8 | 0.2797 | -0.0830 | 0.1299 | 0.3120 | 0.129 / 0.412 / 0.521 |
+| 16 | 16 | 0.3109 | -0.0518 | 0.1466 | 0.3120 | 0.242 / 0.626 / 0.909 |
+| 16 | 32 | 0.3251 | -0.0376 | 0.1594 | 0.3120 | 0.428 / 1.103 / 1.450 |
+| 32 | 4 | 0.2507 | -0.1120 | 0.1178 | 0.3120 | 0.083 / 0.273 / 0.371 |
+| 32 | 8 | 0.2793 | -0.0834 | 0.1299 | 0.3120 | 0.130 / 0.406 / 0.626 |
+| 32 | 16 | 0.3105 | -0.0522 | 0.1466 | 0.3120 | 0.229 / 0.651 / 0.791 |
+| 32 | 32 | 0.3247 | -0.0380 | 0.1594 | 0.3120 | 0.407 / 1.048 / 1.298 |
 
-Shortlist sensitivity (`delta nDCG@10`, best cell per size): `scifact` `top20 -0.1300`, `top50 -0.1510`, `top100 -0.1439`; `nfcorpus` `top20 -0.0384`, `top50 -0.0546`, `top100 -0.0665`. Smaller shortlists lose less because they replace a smaller part of a good baseline.
+Shortlist sensitivity (`delta nDCG@10`, best cell per size): `scifact` `top20 -0.0998`, `top50 -0.1077`, `top100 -0.1128`; `nfcorpus` `top20 -0.0259`, `top50 -0.0376`, `top100 -0.0429`. Smaller shortlists lose less because they replace a smaller part of a good baseline.
 
 The full `144`-row matrix is committed as [`docs/205b-maxsim-matrix.csv`](205b-maxsim-matrix.csv) (all runs, not only the best cells).
 
@@ -117,16 +121,16 @@ The full `144`-row matrix is committed as [`docs/205b-maxsim-matrix.csv`](205b-m
 
 | Measurement | `scifact` p50/p95/p99 (ms) | `nfcorpus` p50/p95/p99 (ms) |
 | :--- | ---: | ---: |
-| Query token embedding (`n_q=32`, `normalize=true`) | `17.290 / 33.643 / 40.984` | `41.004 / 98.511 / 154.124` |
-| MaxSim rerank (`S=50, n_q=32, n_d=32`) | `0.681 / 1.001 / 1.248` | `0.920 / 7.059 / 17.680` |
-| Retrieval + rerank (`S=50, n_q=32, n_d=32`) | `0.668 / 1.094 / 1.310` | `0.973 / 7.210 / 21.826` |
-| Retrieval + rerank (`S=20`; `scifact n_q=32,n_d=32`; `nfcorpus n_q=16,n_d=16`) | `0.287 / 0.503 / 0.742` | `0.081 / 0.172 / 0.246` |
+| Query token embedding (`n_q=32`, `normalize=true`) | `29.800 / 63.097 / 96.644` | `10.020 / 27.751 / 43.172` |
+| MaxSim rerank (`S=50, n_q=32, n_d=32`) | `0.986 / 1.752 / 2.058` | `0.407 / 1.048 / 1.298` |
+| Retrieval + rerank (`S=50, n_q=32, n_d=32`) | `2.139 / 3.752 / 5.033` | `0.933 / 2.127 / 2.676` |
+| Retrieval + rerank (best-quality `S=20`; `scifact n_q=32,n_d=32`; `nfcorpus n_q=16,n_d=32`) | `1.550 / 2.949 / 4.140` | `0.680 / 1.610 / 2.207` |
 
 - Combined retrieval-plus-rerank `p50/p95/p99` are measured for **all `144` cells** and retained in [`docs/205b-maxsim-matrix.csv`](205b-maxsim-matrix.csv) as `combined_p50_ms`, `combined_p95_ms`, and `combined_p99_ms`. The table above shows selected cells only; no combined value is imputed.
-- The `S=20` row uses each dataset's best-quality cell, which has a different token cap on `nfcorpus` (`n_q=16, n_d=16`). The exact configuration is stated in the row label.
-- Query embedding is measured alone and is **not** folded into retrieval: it is roughly `17` to `41` ms p50 on this host.
+- Combined latency starts **before** `Engine::query` and ends after rerank, so it includes retrieval, the shortlist copy, query-token installation, and MaxSim rerank. In all `144` cells `combined_p50 >= retrieval_p50`; the earlier invalid matrix had `combined_p50 < retrieval_p50` in `120/144` cells because it timed rerank only.
+- Query embedding is measured alone and is **not** folded into retrieval: it is roughly `10` to `30` ms p50 on this host.
 - Retrieval + rerank excludes query embedding and is measured in paired runs after warm-up.
-- The `nfcorpus` `p99` tail is noisy because the host was shared during the run (CPU use fell to ~60%). The numbers are development references, not gate results.
+- The host is shared and not isolated, so `p95`/`p99` are noisy development references, not gate results.
 - **Allocation test (not a workload allocation measurement):** `crates/kr-engine/tests/maxsim_rerank_tests.rs::warmed_rerank_is_allocation_free` asserts `CountingAlloc == 0` across `50` rerank calls after warm-up on a synthetic segment. This is a unit-test contract result only. Per-query heap allocation counts during the `SciFact`/`NFCorpus` qualification workload were **NOT MEASURED**; no workload allocation figure is claimed.
 
 ### 5.5 Storage (actual measured segments, realistic `title + text`)
@@ -134,12 +138,13 @@ The full `144`-row matrix is committed as [`docs/205b-maxsim-matrix.csv`](205b-m
 | Dataset | Docs | Actual min / avg / max stored tokens | Baseline without s33 (B) | s33 cap 4 (B) | cap 8 (B) | cap 16 (B) | cap 32 (B) | Overhead cap 16 |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `scifact` | 5,183 | 32 / 32.00 / 32 | 2,403,744 | 8,085,552 | 16,129,568 | 32,217,600 | 64,393,664 | `+1340.31%` |
-| `nfcorpus` | 3,633 | 26 / 32.00 / 32 | 1,686,304 | 5,667,552 | 11,305,968 | 22,582,800 | 45,131,808 | `+1339.19%` |
+| `nfcorpus` | 3,633 | 24 / 32.00 / 32 | 1,686,304 | 5,667,552 | 11,305,968 | 22,582,800 | 45,131,808 | `+1339.20%` |
 
-- The `cap 4/8/16/32` columns are section-33 bytes, not total segment bytes. `Baseline without s33` is the no-section-33 segment used for the overhead ratio, so `overhead = (baseline + section - baseline) / baseline = section / baseline`. For example, `scifact` cap 16 is `32,217,600 / 2,403,744 = +1340.31%`.
-- These are **actual** bytes emitted by the built segments in the qualification run, not extrapolations. The full evaluation segment (`scifact`, dense + lexical + section 33 + HNSW) is `70,659,360 B`, of which `64,393,664 B` is section 33.
-- Realistic document distributions did **not** improve the picture: `SciFact` titles plus abstracts exceed `32` content tokens for every document, and `NFCorpus` uses `26`–`32`. Actual average equals the cap in both datasets.
-- Bytes per document at cap `4/8/16/32`: `1,560 / 3,112 / 6,216 / 12,424` on `scifact` and `1,560 / 3,112 / 6,216 / 12,423` on `nfcorpus` (the stored token is `1` scale byte plus `384` int8 bytes plus amortised offsets).
+- The `cap 4/8/16/32` columns are section-33 bytes, not total segment bytes. `Baseline without s33` is the harness's **stripped chunk-only segment**, not the full dense + lexical + HNSW index, so `overhead = (baseline + section - baseline) / baseline = section / baseline`. For example, `scifact` cap 16 is `32,217,600 / 2,403,744 = +1340.31%` against that stripped segment.
+- Against the **actual measured evaluation segment without section 33** (`70,659,360 - 64,393,664 = 6,265,696 B` for the cap-32 build), the `scifact` cap-32 section is `64,393,664 / 6,265,696 = +1027.7%`. The cap-4/8/16 full-index percentages would need those evaluation segments rebuilt; they are not reported as measured.
+- These are **actual** bytes emitted by the built segments in the corrected qualification run, not extrapolations. The full evaluation segment (`scifact`, dense + lexical + section 33 + HNSW) is `70,659,360 B`, of which `64,393,664 B` is section 33. The section sizes are unchanged from the first run because they depend only on the token cap and dimension, not on the rerank bug.
+- Realistic document distributions did **not** improve the picture: `SciFact` titles plus abstracts exceed `32` content tokens for every document, and `NFCorpus` uses `24`–`32` (average `31.995`; one document stores `24`, the rest `32` after special tokens are excluded). The average is the cap for `SciFact` and effectively the cap for `NFCorpus`.
+- Bytes per document at cap `4/8/16/32`: `1,560 / 3,112 / 6,216 / 12,424` on `scifact` and `1,560 / 3,112 / 6,216 / 12,422` on `nfcorpus` (the stored token is a `4`-byte `f32` scale plus `384` int8 bytes plus amortised offsets).
 - Arithmetic extrapolations are **not** reported as measurements. For reference only, the section size follows `72 + N * (8 + 388 * T)` bytes, which is the formula implemented by the writer; no 100k/1M segment was built for this brief.
 
 ### 5.6 Decision against the frozen criteria
@@ -149,20 +154,29 @@ The full `144`-row matrix is committed as [`docs/205b-maxsim-matrix.csv`](205b-m
 
 ### 5.7 Reproducibility record
 
-- Command: `cargo run --release -p kr-engine --example maxsim_qualify --locked -- --krm bench/baselines/.cache/minilm-l6-v2-i8.krm --datasets scifact,nfcorpus --out /tmp/kr-205b`
-- Git commit: `58da6a5e7b28c9dd17e2206b0df75226b8c7ff72` (`phase2/brief-205b-maxsim-qualification`) is the implementation and measurement commit. Later commits on the branch are documentation/evidence-record corrections only and do not rerun or change the matrix.
+- Command: `cargo run --release -p kr-engine --example maxsim_qualify --locked -- --krm bench/baselines/.cache/minilm-l6-v2-i8.krm --datasets scifact,nfcorpus --out /tmp/kr-205b-fixed2`
+- Git commit: `686fd6534b005b6f395927778ef69bb9bdd33288` (`phase2/brief-205b-maxsim-qualification`) contains the implementation fixes and is the code used for this run. The evidence-document edits were made on the same working tree after the run; they do not affect the binary.
 - Encoder: `sentence-transformers/all-MiniLM-L6-v2`, revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; `.krm` v2 int8 (`minilm-l6-v2-i8.krm`); `dim=384`; `padded_dim=384`.
 - Model hashes: `config.json 953f9c0d…8b41`, `vocab.txt 07eced37…38a3`, `model.safetensors 53aa5117…d9db` (see [models.md](models.md)).
-- Tokenizer: WordPiece, `max_seq_length=128`, `[CLS]`/`[SEP]` excluded, padding excluded, deterministic first-`k`.
+- Tokenizer: WordPiece, `max_seq_length=128`, `[CLS]`/`[SEP]` excluded (`include_special_tokens=false`), padding excluded, deterministic first-`k`.
 - Datasets: cached `bench/datasets/scifact` (`corpus.jsonl` `7,979,375 B`) and `bench/datasets/nfcorpus` (`corpus.jsonl` `5,930,059 B`); `SciFact n=300` scored queries, `NFCorpus n=323`.
 - Engine: `HNSW M=32, ef_construction=200, ef_search=64`, seed `1234`; lexical/dense candidates `100`; `threads=1`; `k=100`.
-- Run ID: `1796973977` (Unix seconds at start).
+- Run ID: `1797059200` (Unix seconds at start, `2026-12-12T07:06:40Z`).
 - Host: Intel Core i5-10210U, macOS `26.7.3`, x86_64; `rustc 1.100.0`; release profile; SIMD path `Avx2`. **DEVELOPMENT REFERENCE ONLY** — `KR-HW-1` Linux remains **NOT MEASURED / BLOCKED**.
 
 ### 5.8 Retained provenance and explicit gaps
 
-- **Canonical committed record:** [`docs/205b-maxsim-matrix.csv`](205b-maxsim-matrix.csv) contains all `144` matrix rows with quality, `Recall@10`, `Recall@100`, deltas, rerank latency, retrieval `p50`, combined latency, scored-document count, average token counts, and kernel ISA. This document records the run-level settings, storage rows, and decisions.
-- **Transient run outputs:** the example writes `maxsim-matrix.jsonl` and `maxsim-storage.jsonl` under the `--out` directory. For run `1796973977` that was `/tmp/kr-205b`; those raw JSONL files and the run stdout were not committed and are no longer present. The CSV is the committed projection of `maxsim-matrix.jsonl` (it carries the `p50` retrieval column but not the emitted retrieval `p95`/`p99`). The storage table preserves the values emitted to `maxsim-storage.jsonl`; its arithmetic is checked in §5.5.
-- **Recorded, not recomputed:** the query-token-embedding latencies in §5.4 are the values printed by run `1796973977`. They are preserved as recorded; no new run was made for this evidence-record pass.
+- **Canonical committed record:** [`docs/205b-maxsim-matrix.csv`](205b-maxsim-matrix.csv) contains all `144` matrix rows with quality, `Recall@10`, `Recall@100`, deltas, rerank latency, retrieval `p50`, combined latency, scored-document count, average token counts, and kernel ISA. Raw provenance for the corrected run is committed alongside it: [`docs/205b-maxsim-matrix.jsonl`](205b-maxsim-matrix.jsonl) (all emitted fields, including retrieval `p95`/`p99` which the CSV projection omits), [`docs/205b-maxsim-storage.jsonl`](205b-maxsim-storage.jsonl), and [`docs/205b-maxsim-run.log`](205b-maxsim-run.log) (exact stdout).
+- **Projection rule:** the CSV is generated from the raw JSONL by sorting on `(dataset, normalize_tokens, shortlist, query_token_cap, doc_token_cap)` and dropping only `retrieval_p95_ms`/`retrieval_p99_ms`. No numeric value is changed, recomputed, or imputed.
 - **NOT MEASURED:** per-query heap allocation counts in the qualification workload (only the synthetic allocation test exists), multi-hop quality, `FiQA` quality (embeddings intentionally not regenerated), any `100k`/`1M` projected segment, and official `KR-HW-1` Linux performance. No value in this document is filled in by estimation; unavailable metrics are marked **NOT MEASURED**.
 - **Negative result preserved:** `0/144` configurations improve `nDCG@10`; `0/144` improve `Recall@10`. The outcome is **NOT QUALIFIED** for the tested `MiniLM-L6-v2` token-vector encoder.
+
+### 5.9 Correction history (invalid first matrix)
+
+The first matrix (implementation `58da6a5`, docs-only correction `558f850`) must **not** be cited. Independent review found three defects, all confirmed by code inspection and a standalone repro:
+
+1. **Wrong rerank order and score attachment.** The in-place permutation applied the inverse of `order` for non-involutive permutations, and scores were assigned after reordering, so document ids and scores could be mismatched. A brute-force check failed `754` permutations for `n = 2..6`. Fixed in `686fd65`; regression test `rerank_applies_non_involutive_permutation_and_scores`.
+2. **Wrong "combined" latency.** `comb_lat` started after `Engine::query`, so it measured rerank only. This is why the old matrix had `combined_p50 < retrieval_p50` in `120/144` cells. Fixed to start before retrieval; all `144` corrected cells now satisfy `combined_p50 >= retrieval_p50`.
+3. **Special-token policy mismatch.** The protocol and this document require `include_special_tokens=false`, but the encoder entry point hardcoded `true`, so `[CLS]`/`[SEP]` consumed the token caps. Fixed with an explicit-policy entry point used by the reranker and harness; `NFCorpus` minimum stored content tokens changed from `26` to `24` as a result.
+
+Additional review items fixed in `686fd65`: `set_query_tokens` returns an error instead of panicking on undersized buffers; harness output comments now say JSONL, not CSV; the unused-encoder comment was corrected. The old CSV values remain in git history only. They are superseded, not a second result.
