@@ -106,7 +106,7 @@ fn missing_multi_vector_data_falls_back_to_baseline() {
     let mut hits = baseline.clone();
     let mut scratch = scratch_for(DIM);
     let q = vec![127i8; DIM];
-    scratch.set_query_tokens(&q, &[1.0f32], 1);
+    scratch.set_query_tokens(&q, &[1.0f32], 1).unwrap();
     let cfg = MaxSimRerankConfig::default();
     let err = rerank_maxsim(&ctx, &mut hits, 3, &cfg, &mut scratch).unwrap_err();
     assert!(matches!(err, MaxSimRerankError::Unavailable { .. }));
@@ -130,7 +130,7 @@ fn maxsim_reranks_shortlist_and_keeps_tail() {
         shortlist: 3,
         ..Default::default()
     };
-    scratch.set_query_tokens(&q, &[1.0f32], 1);
+    scratch.set_query_tokens(&q, &[1.0f32], 1).unwrap();
     let n = rerank_maxsim(&ctx, &mut hits, 4, &cfg, &mut scratch).unwrap();
     assert_eq!(n, 3);
     assert_eq!(hits[0].external_id, "doc0");
@@ -158,10 +158,44 @@ fn deterministic_tie_break_uses_segment_and_local_id() {
         shortlist: 3,
         ..Default::default()
     };
-    scratch.set_query_tokens(&q, &[1.0f32], 1);
+    scratch.set_query_tokens(&q, &[1.0f32], 1).unwrap();
     rerank_maxsim(&ctx, &mut hits, 3, &cfg, &mut scratch).unwrap();
     let ids: Vec<&str> = hits.iter().map(|h| h.external_id.as_str()).collect();
     assert_eq!(ids, vec!["doc0", "doc1", "doc2"]);
+}
+
+#[test]
+fn rerank_applies_non_involutive_permutation_and_scores() {
+    // MaxSim order is doc1 > doc2 > doc0 > doc3, while the input hits are
+    // doc0..doc3. Applying the inverse permutation (the old bug) would produce
+    // doc2, doc0, doc1, doc3, so this is a regression test for the cycle walk.
+    let engine = build_engine(&[0.5, 1.0, 0.8, 0.2], 4, true);
+    let ctx = MaxSimContext::prepare(&engine, DIM, true).unwrap();
+    let mut hits = run_dense(&engine, 4);
+    hits.sort_by(|a, b| a.external_id.cmp(&b.external_id));
+    let mut scratch = scratch_for(DIM);
+    let q = vec![127i8; DIM];
+    let cfg = MaxSimRerankConfig {
+        doc_token_cap: 4,
+        shortlist: 4,
+        ..Default::default()
+    };
+    scratch.set_query_tokens(&q, &[1.0f32], 1).unwrap();
+    rerank_maxsim(&ctx, &mut hits, 4, &cfg, &mut scratch).unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h.external_id.as_str()).collect();
+    assert_eq!(ids, vec!["doc1", "doc2", "doc0", "doc3"]);
+    for pair in hits.windows(2) {
+        assert!(
+            pair[0].score > pair[1].score,
+            "scores must stay attached to their reranked hits"
+        );
+    }
+}
+
+#[test]
+fn set_query_tokens_rejects_short_buffers() {
+    let mut scratch = scratch_for(DIM);
+    assert!(scratch.set_query_tokens(&[], &[], 1).is_err());
 }
 
 #[test]
@@ -177,7 +211,7 @@ fn warmed_rerank_is_allocation_free() {
         shortlist: 4,
         ..Default::default()
     };
-    scratch.set_query_tokens(&q, &[1.0f32], 1);
+    scratch.set_query_tokens(&q, &[1.0f32], 1).unwrap();
     // Warm up.
     for _ in 0..3 {
         rerank_maxsim(&ctx, &mut hits, 4, &cfg, &mut scratch).unwrap();

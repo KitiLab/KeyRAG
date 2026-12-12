@@ -169,17 +169,44 @@ impl MaxSimRerankScratch {
     /// Installs precomputed quantized query token vectors (for example from a cache).
     /// The normal path is [`MaxSimReranker::encode_query`]; this exists so a cached
     /// encoding can be reused across rerank configurations.
-    pub fn set_query_tokens(&mut self, q_i8: &[i8], q_scales: &[f32], n_q: usize) {
-        let need = n_q.saturating_mul(self.padded_dim);
-        self.q_i8
+    ///
+    /// Returns an error instead of panicking when `n_q` exceeds the configured cap or
+    /// the supplied buffers are too short.
+    pub fn set_query_tokens(
+        &mut self,
+        q_i8: &[i8],
+        q_scales: &[f32],
+        n_q: usize,
+    ) -> Result<(), MaxSimRerankError> {
+        if n_q > MAXSIM_MAX_QUERY_TOKENS {
+            return Err(MaxSimRerankError::InvalidConfig(
+                "n_q exceeds MAXSIM_MAX_QUERY_TOKENS",
+            ));
+        }
+        let need = n_q
+            .checked_mul(self.padded_dim)
+            .ok_or(MaxSimRerankError::InvalidConfig(
+                "query token size overflow",
+            ))?;
+        if q_i8.len() < need || q_scales.len() < n_q {
+            return Err(MaxSimRerankError::InvalidConfig(
+                "query token buffers too small",
+            ));
+        }
+        let dst_i8 = self
+            .q_i8
             .get_mut(..need)
-            .unwrap_or(&mut [])
-            .copy_from_slice(q_i8.get(..need).unwrap_or(&[]));
-        self.q_scales
+            .ok_or(MaxSimRerankError::InvalidConfig("q_i8 buffer too small"))?;
+        dst_i8.copy_from_slice(&q_i8[..need]);
+        let dst_scales = self
+            .q_scales
             .get_mut(..n_q)
-            .unwrap_or(&mut [])
-            .copy_from_slice(q_scales.get(..n_q).unwrap_or(&[]));
+            .ok_or(MaxSimRerankError::InvalidConfig(
+                "q_scales buffer too small",
+            ))?;
+        dst_scales.copy_from_slice(&q_scales[..n_q]);
         self.n_q = n_q;
+        Ok(())
     }
 
     /// Test-only constructor that needs no model file. Not intended for production use.
@@ -417,26 +444,35 @@ pub fn rerank_maxsim(
             })
     });
 
-    // Apply the permutation in place without allocating.
-    let order = order.get_mut(..n_short).unwrap_or(&mut []);
+    // Attach each score to the hit it was computed for before reordering.
     for i in 0..n_short {
-        while order.get(i).copied().unwrap_or(i) != i {
-            let j = match order.get(i).copied() {
-                Some(j) => j,
-                None => break,
-            };
-            if j >= n_short {
-                break;
-            }
-            hits.swap(i, j);
-            order.swap(i, j);
+        let src = order.get(i).copied().unwrap_or(i);
+        let score = scores.get(src).copied().unwrap_or(0.0);
+        if let Some(hit) = hits.get_mut(src) {
+            hit.score = score;
         }
     }
 
+    // Apply `order` in place without allocating: after this loop
+    // `hits[i]` is the candidate that was at `order[i]` when the loop started.
+    let order = order.get_mut(..n_short).unwrap_or(&mut []);
     for i in 0..n_short {
-        let score = scores.get(i).copied().unwrap_or(0.0);
-        if let Some(hit) = hits.get_mut(i) {
-            hit.score = score;
+        if order.get(i).copied().unwrap_or(i) == i {
+            continue;
+        }
+        let mut j = i;
+        loop {
+            let k = match order.get(j).copied() {
+                Some(k) if k < n_short => k,
+                _ => break,
+            };
+            if k == i {
+                order[j] = j;
+                break;
+            }
+            hits.swap(j, k);
+            order[j] = j;
+            j = k;
         }
     }
 
@@ -519,8 +555,8 @@ impl MaxSimReranker {
     }
 
     /// Same as [`Self::encode_query`] but skips the per-token quantization step.
-    /// Used only by the offline qualification harness (Work D) to time encoding and
-    /// MaxSim separately; the reranker never calls this.
+    /// Available for offline ablations that need f32 token vectors; the reranker
+    /// query path never calls this.
     pub fn encode_query_f32_only(
         &self,
         text: &str,
@@ -571,10 +607,11 @@ impl MaxSimReranker {
             .ok_or(MaxSimRerankError::InvalidConfig(
                 "scratch has no transformer scratch (test-only)",
             ))?;
-        let n_tok = self.encoder.encode_token_ids_vectors_f32(
+        let n_tok = self.encoder.encode_token_ids_vectors_f32_with_specials(
             &scratch.ids,
             None,
             query_token_cap,
+            false,
             self.config.normalize_tokens,
             encoder_scratch,
             buf,

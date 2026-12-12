@@ -1,7 +1,7 @@
 //! Brief 205-B qualification harness (Work A/C/D/E).
 //!
 //! Compares the unchanged Phase 1 hybrid ranking against the same ranking with an
-//! opt-in MaxSim rerank of a bounded shortlist. Writes a JSON matrix, a CSV and a
+//! opt-in MaxSim rerank of a bounded shortlist. Writes a JSONL matrix and a JSONL
 //! storage summary. This example never changes `Engine::query` behavior.
 //!
 //! Development command (macOS timings are DEVELOPMENT REFERENCE ONLY):
@@ -312,10 +312,11 @@ fn build_mv_engine(
         enc.tokenizer()
             .encode_with_cls_sep(&doc.combined, DOC_SEQ_LEN, &mut wp, &mut ids);
         let n_tok = enc
-            .encode_token_ids_vectors_f32(
+            .encode_token_ids_vectors_f32_with_specials(
                 &ids,
                 None,
                 MAXSIM_MAX_DOC_TOKENS,
+                false,
                 normalize,
                 &mut escratch,
                 &mut buf,
@@ -685,7 +686,7 @@ fn main() {
                             let mut hits = baseline_hits[qi].clone();
                             let n = hits.len();
                             let (si8, ss, stored_q) = &q_store[qi];
-                            scratch.set_query_tokens(si8, ss, *stored_q);
+                            scratch.set_query_tokens(si8, ss, *stored_q).unwrap();
                             let t0 = Instant::now();
                             let applied =
                                 rerank_maxsim_quiet(&ctx, &mut hits, n, &qcfg, &mut scratch);
@@ -716,10 +717,10 @@ fn main() {
                                 ret_lat.push((t1 - t0).as_nanos() as u64);
                                 let mut hits = out_hits[..n].to_vec();
                                 let (si8, ss, stored_q) = &q_store[qi];
-                                scratch.set_query_tokens(si8, ss, *stored_q);
+                                scratch.set_query_tokens(si8, ss, *stored_q).unwrap();
                                 let _ =
                                     rerank_maxsim_quiet(&ctx, &mut hits, n, &qcfg, &mut scratch);
-                                comb_lat.push(t1.elapsed().as_nanos() as u64);
+                                comb_lat.push(t0.elapsed().as_nanos() as u64);
                             }
                         }
                         let m = metrics(&qrels, &queries, &rankings);
