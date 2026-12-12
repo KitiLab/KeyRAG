@@ -1,7 +1,7 @@
 # Phase 2 Status
 
-- **Current Work Package:** WP-C (WPC-02 / Brief 205-A: MaxSim contract hardening & reranker qualification prep)
-- **Last Updated (UTC):** `2026-12-10T16:08:00Z`
+- **Current Work Package:** WP-C (WPC-03 / Brief 205-B: MaxSim reranker integration & empirical qualification)
+- **Last Updated (UTC):** `2026-12-12T12:18:20Z`
 
 ## Work Package A Milestones (Complete)
 
@@ -27,7 +27,8 @@
 | Milestone | Branch | Status | PR | Merge SHA (`main`) |
 | :--- | :--- | :--- | :--- | :--- |
 | WPC-01: Multi-vector section 33, token encoder & MaxSim kernel (Brief 201) | `phase2/brief-201-multivector-maxsim` | Merged (CI run `48575541133`, 6/6 jobs pass; opt-in foundation, experimental & disabled by default) | `#60` | `950233d78ee9b3c87ac9a2af734fc706eb114c7c` |
-| WPC-02: MaxSim contract hardening & qualification prep (Brief 205-A) | `phase2/brief-205a-maxsim-contract` | Active | — | — |
+| WPC-02: MaxSim contract hardening & qualification prep (Brief 205-A) | `phase2/brief-205a-maxsim-contract` | Merged (CI run `48591235576`, attempt 2, 6/6 jobs pass; independent reviewer APPROVE) | `#61` | `21fddadccb699c773bdf329df3803ea4a63b09b2` |
+| WPC-03: MaxSim reranker integration & empirical qualification (Brief 205-B) | `phase2/brief-205b-maxsim-qualification` | Draft PR open, unmerged; corrected evidence complete (0/144 `nDCG@10` gains, 0/144 `Recall@10` gains; MiniLM-L6-v2 token-vector MaxSim NOT QUALIFIED); automated re-review APPROVE (not human sign-off); final-head CI run `48970865101`, 6/6 jobs passed; owner/human review and merge decision pending | `#62` | — |
 
 ## D-001 Summary
 
@@ -38,10 +39,15 @@
 
 ```bash
 git checkout main && git pull --ff-only
-# Current: WPC-02 (Brief 205-A: MaxSim contract hardening, provenance proposal & Brief 205-B qualification protocol)
-# Note: Section 33 multi-vector storage & MaxSim remain opt-in, experimental, and disabled by default in Engine::query.
-# Next after Brief 205-A merges:
-#   - Update WPC-02 merge SHA in docs/PHASE2-STATUS.md
-#   - Execute Brief 205-B qualification matrix (quality, latency, storage vs Phase 1 hybrid baseline)
+# Current: WPC-03 (Brief 205-B) — corrected qualification experiment complete; PR #62 remains open/draft and unmerged.
+# Result preserved: 0/144 nDCG@10 gains and 0/144 Recall@10 gains vs the Phase 1 hybrid baseline;
+#   MiniLM-L6-v2 token-vector MaxSim is NOT QUALIFIED. No further tuning of MiniLM-L6-v2 MaxSim is planned.
+#   The negative result is retained as research evidence in docs/BRIEF-205B-QUALIFICATION.md §5.
+# Automated re-review APPROVE is not human sign-off; owner/human review and merge decision remain pending.
+# Note: Section 33 multi-vector storage & MaxSim remain experimental/opt-in and disabled by default in Engine::query.
+# ADR-0011 remains Proposed; section-33 v2 is not implemented. Phase 1 G2 historical FAIL remains untouched.
+# KR-HW-1 Linux remains NOT MEASURED/BLOCKED.
+# Next:
+#   - Owner/human decision: retain the experimental code and offline harness, or archive them
 #   - Run paired Linux KR-HW-1 benchmarks when a bench-ready Linux host is available
 ```

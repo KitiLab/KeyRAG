@@ -1,6 +1,6 @@
 # ADR-0011: Multi-Vector Model Provenance Contract
 
-- **Status:** Proposed (Brief 205-A; gated on Brief 205-B qualification)
+- **Status:** Proposed (Brief 205-A; evidence updated by Brief 205-B, 2026-12-11; not Accepted)
 - **Date:** 2026-12-10
 - **Spec IDs:** `KR-F05`, `KR-F08`, `KR-M05`
 
@@ -30,6 +30,26 @@ When provenance enforcement is enabled in Brief 205-B+:
   - `selection_policy: u16` (`1 = first_k_tokens`).
   - `model_sha256: [u8; 32]`, `vocab_sha256: [u8; 32]`.
   - `model_id_len: u16`, `model_rev_len: u16`, `model_id: [u8]`, `model_rev: [u8]` (UTF-8).
+
+## Evidence Update (Brief 205-B, 2026-12-11)
+
+Brief 205-B implemented the query-time guard in `crates/kr-engine/src/maxsim.rs`:
+
+- `MaxSimContext::prepare` rejects section-33 `version = 1` unless the caller sets
+  `allow_unprovenanced = true` (offline ablation only), and rejects any other version.
+- It also rejects a document token dimension or padded dimension that differs from the active
+  query encoder. Matching dimensions alone are never treated as compatibility proof.
+- The qualification run used `allow_unprovenanced = true` and is therefore labelled an
+  offline ablation over unprovenanced data.
+
+Section-33 `version = 2` provenance is **not implemented** in this brief: the experiment did not
+require it, and the format change needs its own review. This ADR remains **Proposed**. It must not
+be marked Accepted until a version-2 reader/writer with model and vocabulary hash checks exists and
+the owner approves the format change.
+
+Qualification outcome (see [BRIEF-205B-QUALIFICATION.md](../BRIEF-205B-QUALIFICATION.md) §5): every
+one of `144` MaxSim configurations lost `nDCG@10` against the Phase 1 hybrid baseline
+(`scifact` best `-0.0998`, `nfcorpus` best `-0.0259`). No reranker is shipped by default.
 
 ## Compatibility Rules
 

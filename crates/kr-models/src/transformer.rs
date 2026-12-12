@@ -616,11 +616,36 @@ impl SmallTransformerEncoder {
         scratch: &mut TransformerScratch,
         out_f32: &mut [f32],
     ) -> Result<usize, FormatError> {
-        self.encode_token_ids_vectors_inner(
+        self.encode_token_ids_vectors_f32_with_specials(
             input_ids,
             attention_mask,
             max_tokens,
             true,
+            normalize_tokens,
+            scratch,
+            out_f32,
+        )
+    }
+
+    /// Same as [`Self::encode_token_ids_vectors_f32`] but with an explicit
+    /// `include_special_tokens` policy. Brief 205-B requires `false` so that
+    /// `[CLS]`/`[SEP]` do not consume configured query/document token caps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_token_ids_vectors_f32_with_specials(
+        &self,
+        input_ids: &[u32],
+        attention_mask: Option<&[u8]>,
+        max_tokens: usize,
+        include_special_tokens: bool,
+        normalize_tokens: bool,
+        scratch: &mut TransformerScratch,
+        out_f32: &mut [f32],
+    ) -> Result<usize, FormatError> {
+        self.encode_token_ids_vectors_inner(
+            input_ids,
+            attention_mask,
+            max_tokens,
+            include_special_tokens,
             normalize_tokens,
             scratch,
             out_f32,
