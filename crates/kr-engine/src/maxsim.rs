@@ -197,14 +197,20 @@ impl MaxSimRerankScratch {
             .q_i8
             .get_mut(..need)
             .ok_or(MaxSimRerankError::InvalidConfig("q_i8 buffer too small"))?;
-        dst_i8.copy_from_slice(&q_i8[..need]);
+        let src_i8 = q_i8.get(..need).ok_or(MaxSimRerankError::InvalidConfig(
+            "query token buffers too small",
+        ))?;
+        dst_i8.copy_from_slice(src_i8);
         let dst_scales = self
             .q_scales
             .get_mut(..n_q)
             .ok_or(MaxSimRerankError::InvalidConfig(
                 "q_scales buffer too small",
             ))?;
-        dst_scales.copy_from_slice(&q_scales[..n_q]);
+        let src_scales = q_scales.get(..n_q).ok_or(MaxSimRerankError::InvalidConfig(
+            "query token buffers too small",
+        ))?;
+        dst_scales.copy_from_slice(src_scales);
         self.n_q = n_q;
         Ok(())
     }
@@ -467,11 +473,15 @@ pub fn rerank_maxsim(
                 _ => break,
             };
             if k == i {
-                order[j] = j;
+                if let Some(slot) = order.get_mut(j) {
+                    *slot = j;
+                }
                 break;
             }
             hits.swap(j, k);
-            order[j] = j;
+            if let Some(slot) = order.get_mut(j) {
+                *slot = j;
+            }
             j = k;
         }
     }
